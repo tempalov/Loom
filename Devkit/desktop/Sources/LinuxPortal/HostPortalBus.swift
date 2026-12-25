@@ -26,6 +26,7 @@ public final class HostPortalBus: PortalBus, PortalWorkspaceBus, PortalLocationB
     private var networkReaders: [UInt32: (PortalNetworkStatus?) -> Void] = [:]
     private var networkObservers: [UInt32: () -> Void] = [:]
     private var lookups: [UInt32: (proxies: [String], reply: @Sendable (PortalProxyReply) -> Void)] = [:]
+    private var proxyChanges: Listeners<Void> = [:]
     private var screenCastReaders: [UInt32: (UInt32?) -> Void] = [:]
     private var bindings: Listeners<PortalShortcutResponse> = [:]
     private var signals: [UInt32: (PortalShortcutSignal) -> Void] = [:]
@@ -201,6 +202,10 @@ public final class HostPortalBus: PortalBus, PortalWorkspaceBus, PortalLocationB
         loom_portal_proxies(id, uri)
     }
 
+    public func onProxyChange(_ handler: @escaping @Sendable () -> Void) -> PlatformObservation? {
+        listen(\.proxyChanges, "", handler)
+    }
+
     func expectProxies(_ reply: @escaping @Sendable (PortalProxyReply) -> Void) -> UInt32? {
         lock.withLock {
             guard isConnected else { return nil }
@@ -361,6 +366,8 @@ public final class HostPortalBus: PortalBus, PortalWorkspaceBus, PortalLocationB
         case 15:
             guard let lookup = lock.withLock({ lookups.removeValue(forKey: id) }) else { return }
             lookup.reply(code == 0 ? .proxies(lookup.proxies) : code == 1 ? .missing : .failed)
+        case 16:
+            notify(\.proxyChanges, text, ())
         default:
             let (handlers, unanswered, pending) = lock.withLock {
                 let pending = Array(lookups.values)

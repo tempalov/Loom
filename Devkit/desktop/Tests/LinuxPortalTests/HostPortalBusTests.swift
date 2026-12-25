@@ -53,6 +53,20 @@ final class HostPortalBusTests: XCTestCase {
         XCTAssertEqual(answers.all, [.failed, .proxies(["direct://"])])
     }
 
+    func testAChangeOfTheProxySettingsReachesEveryObserverUntilItIsCancelled() {
+        let bus = connected(), first = Answers(), second = Answers()
+        let one = bus.onProxyChange { first.add(.missing) }, other = bus.onProxyChange { second.add(.missing) }
+        bus.receive(16, id: 0, code: 0, text: "")
+        XCTAssertEqual([first.all.count, second.all.count], [1, 1])
+        one?.cancel()
+        bus.receive(4, id: 0, code: 0, text: "")
+        bus.receive(16, id: 0, code: 0, text: "")
+        XCTAssertEqual([first.all.count, second.all.count], [1, 2])
+        other?.cancel()
+        bus.receive(16, id: 0, code: 0, text: "")
+        XCTAssertEqual([first.all.count, second.all.count], [1, 2])
+    }
+
     private final class Answers: @unchecked Sendable {
         private let lock = NSLock()
         private var answers: [PortalProxyReply] = []

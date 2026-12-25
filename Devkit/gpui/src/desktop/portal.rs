@@ -206,6 +206,7 @@ fn receive(event: Event, located: Located, message: &Message) {
             (Some(network::INTERFACE), Some("changed")) if genuine && path == PATH && message.body().is_empty() => {
                 network_changed();
             }
+            (Some(interface), Some(member)) if proxy::is_change(interface, member) => emit(event, 16, 0, 0, ""),
             (Some(BUS), Some("NameOwnerChanged")) if sender == BUS => {
                 let Ok((name, old, new)) = message.body().deserialize::<(String, String, String)>() else {
                     return;
@@ -254,6 +255,9 @@ fn connect(connection: Connection, event: Event, located: Located) -> zbus::Resu
     }
     let rule = format!("type='signal',sender='{SERVICE}',path='{PATH}',interface='{}',member='changed'", network::INTERFACE);
     let network_signals = rule.as_str().try_into().is_ok_and(|rule| bus.add_match_rule(rule).is_ok());
+    for rule in proxy::CHANGES {
+        _ = bus.inner().call_method("AddMatch", &rule);
+    }
     let owner = bus.get_name_owner(SERVICE.try_into()?).map(|name| name.to_string()).unwrap_or_default();
     let name = connection.unique_name().map(|name| name.to_string()).unwrap_or_default();
     *lock() = Some(Portal {
@@ -569,6 +573,26 @@ mod tests {
             assert!(!is_genuine(kind, "", ""));
             assert_eq!(is_genuine(kind, BUS, ":1.7"), kind == Type::Error);
         }
+    }
+
+    pub fn has_private_bus(module: &str, test: &str) -> bool {
+        let address = std::env::var_os("DBUS_SESSION_BUS_ADDRESS").unwrap_or_default();
+        let Some(parent) = std::env::var_os("LOOM_PARENT_BUS") else {
+            let (_, module) = module.split_once("::").unwrap();
+            let status = std::process::Command::new("dbus-run-session")
+                .arg("--")
+                .arg(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact"])
+                .arg(format!("{module}::{test}"))
+                .env("LOOM_PARENT_BUS", address)
+                .env_remove("DBUS_SESSION_BUS_ADDRESS")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return false;
+        };
+        assert!(!address.is_empty() && address != parent);
+        true
     }
 
     static EVENTS: Mutex<Vec<(u32, u32, u32)>> = Mutex::new(Vec::new());

@@ -108,8 +108,6 @@ mod session_tests {
     use safer_ffi::prelude::char_p;
     use std::{
         collections::HashMap,
-        env,
-        process::Command,
         sync::{Arc, Mutex, OnceLock, mpsc},
         time::Duration,
     };
@@ -182,22 +180,9 @@ mod session_tests {
     }
 
     fn private_session(test: &str) -> Option<Session> {
-        let address = env::var_os("DBUS_SESSION_BUS_ADDRESS").unwrap_or_default();
-        let Some(parent) = env::var_os("LOOM_NETWORK_PARENT_BUS") else {
-            let (_, module) = module_path!().split_once("::").unwrap();
-            let status = Command::new("dbus-run-session")
-                .arg("--")
-                .arg(env::current_exe().unwrap())
-                .args(["--ignored", "--exact"])
-                .arg(format!("{module}::{test}"))
-                .env("LOOM_NETWORK_PARENT_BUS", address)
-                .env_remove("DBUS_SESSION_BUS_ADDRESS")
-                .status()
-                .unwrap();
-            assert!(status.success());
+        if !super::super::tests::has_private_bus(module_path!(), test) {
             return None;
-        };
-        assert!(!address.is_empty() && address != parent);
+        }
         let monitor = Monitor {
             state: Arc::new(Mutex::new(Some((true, false, 4)))),
             delay: Arc::new(Mutex::new(None)),

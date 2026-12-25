@@ -1,6 +1,12 @@
 use zbus::message::{Message, Type};
 
 pub const INTERFACE: &str = "org.freedesktop.portal.ProxyResolver";
+const DCONF: &str = "ca.desrt.dconf.Writer";
+const KIO: &str = "org.kde.KIO.Scheduler";
+pub const CHANGES: [&str; 2] = [
+    "type='signal',sender='ca.desrt.dconf',path_namespace='/ca/desrt/dconf/Writer',interface='ca.desrt.dconf.Writer',member='Notify',arg0path='/system/proxy/'",
+    "type='signal',path='/KIO/Scheduler',interface='org.kde.KIO.Scheduler',member='reparseSlaveConfiguration'",
+];
 const BODY_LIMIT: usize = 64 << 10;
 const FAILED: u32 = u32::MAX;
 const MISSING: [&str; 5] = [
@@ -10,6 +16,10 @@ const MISSING: [&str; 5] = [
     "org.freedesktop.DBus.Error.UnknownInterface",
     "org.freedesktop.DBus.Error.UnknownMethod",
 ];
+
+pub fn is_change(interface: &str, member: &str) -> bool {
+    matches!((interface, member), (DCONF, "Notify") | (KIO, "reparseSlaveConfiguration"))
+}
 
 pub fn finish(event: super::Event, id: u32, message: Option<&Message>) {
     let (code, proxies) = outcome(message);
@@ -73,5 +83,54 @@ mod tests {
         assert_eq!(answer(&(1u32,)), failed);
         assert_eq!(answer(&(["direct://"].as_slice(), "more")), failed);
         assert_eq!(answer(&(["direct://", "a".repeat(BODY_LIMIT).as_str()].as_slice(),)), failed);
+    }
+
+    static CHANGES_SEEN: std::sync::OnceLock<std::sync::mpsc::Sender<u32>> = std::sync::OnceLock::new();
+
+    extern "C" fn event(kind: u32, _: u32, _: u32, _: safer_ffi::prelude::char_p::Raw) {
+        if kind == 16 {
+            CHANGES_SEEN.get().unwrap().send(kind).unwrap();
+        }
+    }
+
+    extern "C" fn located(_: safer_ffi::prelude::char_p::Raw, _: super::super::LoomLocation) {}
+
+    #[test]
+    #[ignore = "requires dbus-run-session"]
+    fn only_changes_of_the_proxy_settings_are_reported() {
+        if !super::super::tests::has_private_bus(module_path!(), "only_changes_of_the_proxy_settings_are_reported") {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        CHANGES_SEEN.set(tx).unwrap();
+        assert!(super::super::loom_portal_connect(event, located));
+        let desktop = zbus::blocking::Connection::session().unwrap();
+        let dconf = |path: &str, prefix: &str, changes: &[&str]| {
+            desktop.emit_signal(None::<&str>, path, DCONF, "Notify", &(prefix, changes, "tag")).unwrap();
+        };
+        let kio = |member: &str| desktop.emit_signal(None::<&str>, "/KIO/Scheduler", KIO, member, &("",)).unwrap();
+        let user = "/ca/desrt/dconf/Writer/user";
+        let reported = || {
+            kio("reparseSlaveConfiguration");
+            let mut count = 0;
+            while rx.recv_timeout(std::time::Duration::from_millis(300)).is_ok() {
+                count += 1;
+            }
+            count - 1
+        };
+        dconf(user, "/system/proxy/mode", &[""]);
+        assert_eq!(reported(), 0, "another program than dconf");
+        desktop.request_name("ca.desrt.dconf").unwrap();
+        for (prefix, changes) in [("/system/proxy/mode", &[""][..]), ("/system/proxy/", &["mode", "socks/host"]), ("/system/", &["proxy/mode"]), ("/", &["system/proxy/mode"])] {
+            dconf(user, prefix, changes);
+            assert_eq!(reported(), 1, "{prefix}");
+        }
+        dconf("/ca/desrt/dconf/Writer/work", "/system/proxy/socks/port", &[""]);
+        assert_eq!(reported(), 1, "another database");
+        dconf(user, "/org/gnome/desktop/interface/color-scheme", &[""]);
+        dconf(user, "/system/proxying/mode", &[""]);
+        dconf("/somewhere/else", "/system/proxy/mode", &[""]);
+        kio("other");
+        assert_eq!(reported(), 0, "other settings");
     }
 }
