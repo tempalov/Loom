@@ -80,6 +80,15 @@ def compare(left, right, steps, scale, sizes, signature=b"LPX1"):
     if unbound: result["unboundMedia"] = sorted(unbound)
     return result
 pixels.compare = compare; (base / "pictures").mkdir(exist_ok=True)
+import shutil, tempfile
+class Keep(tempfile.TemporaryDirectory):
+    def __exit__(self, *rest):
+        for p in Path(self.name).glob("hosts"):
+            (base / "kept").mkdir(exist_ok=True); shutil.copyfile(p, base / "kept" / f"{compare.name}-{Keep.count}"); Keep.count += 1
+        return super().__exit__(*rest)
+Keep.count = 0
+pixels.tempfile = type("T", (), dict(TemporaryDirectory=Keep, NamedTemporaryFile=staticmethod(tempfile.NamedTemporaryFile), mkstemp=staticmethod(tempfile.mkstemp), TemporaryFile=staticmethod(tempfile.TemporaryFile)))
+
 if not args.catalog:
     import theme_names, zlib as z
     catalog = base / "catalog"; wanted = set(theme_names.requested(manifest))
