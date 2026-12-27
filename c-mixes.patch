@@ -1,47 +1,23 @@
-diff --git a/rust/bridge/src/mac_display/leaving.rs b/rust/bridge/src/mac_display/leaving.rs
-index 1aff22526..5faaad75d 100644
---- a/rust/bridge/src/mac_display/leaving.rs
-+++ b/rust/bridge/src/mac_display/leaving.rs
-@@ -74,7 +74,7 @@ fn spot(sample: &ExitSample, scene: &Scene, spaces: &[Space]) -> (usize, Spot, A
-             Step::Group { effect: Effect::Mask { kind: MaskKind::Content, stencil, .. }, end } if command.element == host => {
-                 Some((at, end as usize, command.instance, (stencil < end).then_some(stencil as usize)))
-             }
--            Step::Group { effect: Effect::Clip(_) | Effect::Opacity(_) | Effect::Blur(_) | Effect::Transform(_) | Effect::Mask { .. }, end } if command.element == host => {
-+            Step::Group { effect, end } if command.element == host && (effect.is_look() || matches!(effect, Effect::Clip(_) | Effect::Transform(_))) => {
-                 Some((at, end as usize, command.instance, None))
-             }
-             _ => None,
 diff --git a/rust/bridge/src/mac_display/leaving_tests.rs b/rust/bridge/src/mac_display/leaving_tests.rs
-index 38772d599..742854c24 100644
+index 91c310c07..742854c24 100644
 --- a/rust/bridge/src/mac_display/leaving_tests.rs
 +++ b/rust/bridge/src/mac_display/leaving_tests.rs
-@@ -172,6 +172,21 @@ fn a_view_that_leaves_stays_under_the_mask_of_its_parent() {
-     }
+@@ -173,8 +173,8 @@ fn a_view_that_leaves_stays_under_the_mask_of_its_parent() {
  }
  
-+#[test]
+ #[test]
+-fn a_view_that_leaves_keeps_the_shadow_and_the_filter_of_its_parent() {
+-    for look in [r##"shadow(color: "#0000ff", radius: 3, x: 0, y: 0, opacity: 1, path: false)"##, "alphaMorphology(radius: 3)"] {
 +fn a_view_that_leaves_keeps_the_look_of_its_parent() {
 +    for look in [r##"shadow(color: "#0000ff", radius: 3, x: 0, y: 0, opacity: 1, path: false)"##, "alphaMorphology(radius: 3)", r#"rotation3D(60, axis: "Y", perspective: 400)"#, r#"blend("plusL")"#] {
-+        for other in ["", &red("33")] {
-+            let shown = page(&format!(r#"ZStack {{ {other} if shown {{ {}.transition("|fade/1/linear") }} }}.frame(width: 60, height: 60).{look}"#, red("ff")));
-+            let path = shown.path(shown.colored(1.)[0]);
-+            shown.set(1., false);
-+            shown.at(1.5);
-+            let [(holder, _)] = shown.holders().try_into().ok().unwrap();
-+            assert_eq!(shown.path(holder)[1..], path[1..], "{look} {other}");
-+            assert!(path.len() > 2, "{look} {other} {path:?}");
-+        }
-+    }
-+}
-+
- #[test]
- fn a_view_that_leaves_above_the_native_views_stays_above_them() {
-     let shown = page(&format!(r#"ZStack {{ {} if shown {{ ZStack {{ {} }}.aboveNatives().transition("|fade/1/linear") }} }}"#, red("33"), red("ff")));
+         for other in ["", &red("33")] {
+             let shown = page(&format!(r#"ZStack {{ {other} if shown {{ {}.transition("|fade/1/linear") }} }}.frame(width: 60, height: 60).{look}"#, red("ff")));
+             let path = shown.path(shown.colored(1.)[0]);
 diff --git a/rust/render/page_tests.rs b/rust/render/page_tests.rs
-index a5b0f9fdf..1e7aa3d44 100644
+index 2708438e0..bc394de1a 100644
 --- a/rust/render/page_tests.rs
 +++ b/rust/render/page_tests.rs
-@@ -1990,6 +1990,121 @@ fn a_view_leaves_inside_a_small_or_turned_container() {
+@@ -2006,6 +2006,81 @@ fn a_view_leaves_inside_a_small_or_turned_container() {
      near(leave([1., 90.], [1., 90.], [0.5, 0.]), small);
  }
  
@@ -120,51 +96,11 @@ index a5b0f9fdf..1e7aa3d44 100644
 +    near(shown(false, 3.5), [none, green(128), none, green(128), none, none, green(128)]);
 +}
 +
-+#[test]
-+fn a_view_leaves_with_the_shadow_and_the_effect_of_its_container() {
-+    use loom_render::runtime::{PageEvent, SlotId, StateInput};
-+
-+    let hex = concat!(
-+        "4c4f4f4d060010000573686f776e07233030666630300e7c666164652f312f6c696e65617207236666303030300a746f704c6561",
-+        "64696e6705636f6c6f72076f70616369747904706174680672616469757301780179072330303030666604617267730576616c75",
-+        "6509677261797363616c650206060708090a0b020d0e000101020001010100000f110004110005020a0003140b00032833000503",
-+        "0013000001000f00012601000101110003110005040a0003080b00030800020004020005050a0003140b0003284c000800050c03",
-+        "0201030003280300020203110004110005020a0003140b000328330005030013000001050f00012601000106110003110005040a",
-+        "0003080b00030800020005020005050a0003140b0003288700080106010302050f6900035a020708110004110005020a0003140b",
-+        "0003283300050300130000010a0f0001260100010b020005020005050a0003140b0003284c000800050c03020103000314030069",
-+        "000378010c020003020005050a0003a0010b0003280304090d0e0000070000",
-+    );
-+    let bytes: Vec<_> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
-+    let _guard = media::tests::exclusive();
-+    let mut capture = Capture::open(80., 20., 1.).unwrap();
-+    let mut surface = PageSurface { viewport: Size { width: 80., height: 20. }, ..Default::default() };
-+    let mut host = NativeHost::default();
-+    let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut host).unwrap();
-+    let mut native = NativePage::default();
-+    let mut shown = |is_shown, now| {
-+        surface.now = now;
-+        let snapshot = page.step(&[PageEvent::Set(SlotId(0), StateInput::Bool(is_shown))], &[], surface, &mut host).unwrap();
-+        let scene = native.proof_scene(&snapshot).unwrap();
-+        capture.render(scene.revision(), Input::Runtime(scene.frame())).unwrap();
-+        let picture = capture.expose().unwrap();
-+        [7, 27, 52, 65, 75].map(|x| picture.get_pixel(x, 10).0).map(|[r, g, b, _]| [r, g, b])
-+    };
-+    let near = |shown: [[u8; 3]; 5], expected: [[u8; 3]; 5]| {
-+        let mut colors = shown.as_flattened().iter().zip(expected.as_flattened());
-+        assert!(colors.all(|(a, b)| a.abs_diff(*b) <= 1), "{shown:?} {expected:?}");
-+    };
-+    let (green, blue) = ([0, 255, 0], [0, 0, 255]);
-+    shown(true, 1.);
-+    near(shown(true, 2.), [green, blue, [182; 3], green, blue]);
-+    shown(false, 3.);
-+    near(shown(false, 3.5), [[0, 128, 0], [0, 0, 128], [91; 3], [0, 128, 0], [0, 0, 128]]);
-+}
-+
  #[test]
- fn a_view_leaves_under_the_mask_of_its_container() {
+ fn a_view_leaves_with_the_shadow_and_the_effect_of_its_container() {
      use loom_render::runtime::{PageEvent, SlotId, StateInput};
 diff --git a/rust/render/scene_batch.rs b/rust/render/scene_batch.rs
-index bd57ba88e..08c2e1544 100644
+index 6ce716bc4..d90f54e0f 100644
 --- a/rust/render/scene_batch.rs
 +++ b/rust/render/scene_batch.rs
 @@ -1048,6 +1048,7 @@ impl Painter<'_> {
@@ -203,35 +139,7 @@ index bd57ba88e..08c2e1544 100644
                      let kind = if mix == Mixing::SourceOut { 3 } else { 2 };
                      if !host::loom_group_end(kind, 1.) {
                          return Err(Error::Effect);
-@@ -1238,15 +1244,22 @@ impl Painter<'_> {
-         if let Some([x, y]) = scene.exits.turned(own) {
-             (batch.exit_space, batch.scroll_snap) = (moved(-x, -y).then(canvas.t), [0.; 2]);
-         }
--        let result = if scene.exits.is_open(own) && scene.exits.opens(range.start) {
--            self.opened(batch, own, range, canvas)
--        } else {
--            self.inner(batch, range.start, range.end, canvas)
--        };
-+        let result = self.held(batch, own, range, canvas);
-         (batch.exit_space, batch.scroll_snap) = outer;
-         result
-     }
- 
-+    fn held(&mut self, batch: &mut Batch<'_>, own: u32, range: std::ops::Range<usize>, canvas: Canvas) -> Result<(), Error> {
-+        let exits = &self.scene.exits;
-+        if !exits.is_open(own) || !exits.opens(range.start) {
-+            return self.inner(batch, range.start, range.end, canvas);
-+        }
-+        let before = batch.sources.len();
-+        let result = self.opened(batch, own, range, canvas);
-+        super::exit_groups::preserve(&mut batch.sources[before..]);
-+        result
-+    }
-+
-     fn opened(&mut self, batch: &mut Batch<'_>, own: u32, range: std::ops::Range<usize>, canvas: Canvas) -> Result<(), Error> {
-         super::exit_groups::clipped(batch, self.scene, own, range, canvas.alpha, |batch, range| self.walk(batch, range, canvas))
-     }
-@@ -1283,7 +1296,7 @@ impl Painter<'_> {
+@@ -1290,7 +1296,7 @@ impl Painter<'_> {
              ..canvas
          };
          let (clips, depth) = (batch.clips, batch.depth);
@@ -240,96 +148,8 @@ index bd57ba88e..08c2e1544 100644
          for clip in &clips[..depth] {
              let shape = clip.points(scale);
              let [x, y, w, h] = placement(shape.frame);
-@@ -1436,7 +1449,7 @@ impl Painter<'_> {
-             } => {
-                 let t = canvas.t;
-                 host::soft::loom_shade_begin();
--                let result = self.inner(batch, body.start, body.end, canvas);
-+                let result = self.held(batch, command.element, body, canvas);
-                 host::soft::loom_shade_end(
-                     (dx * t.a + dy * t.c) as f32,
-                     (dx * t.b + dy * t.d) as f32,
-@@ -1482,10 +1495,10 @@ impl Painter<'_> {
-                 )?;
-             }
-             Effect::AlphaFilter(filter) => {
--                self.alpha_filter(batch, body, canvas, filter)?;
-+                self.alpha_filter(batch, command.element, body, canvas, filter)?;
-             }
-             Effect::Shader { shell, shader } => {
--                self.shader_effect(batch, body, canvas, shell, shader)?;
-+                self.shader_effect(batch, command.element, body, canvas, shell, shader)?;
-             }
-             Effect::Transform(_)
-             | Effect::Project { .. }
-@@ -1501,6 +1514,7 @@ impl Painter<'_> {
-     fn alpha_filter(
-         &mut self,
-         batch: &mut Batch<'_>,
-+        owner: u32,
-         body: std::ops::Range<usize>,
-         canvas: Canvas,
-         index: u32,
-@@ -1510,7 +1524,7 @@ impl Painter<'_> {
-         };
-         let bounds = filter.frame;
-         if !canvas.t.straight() || bounds.width <= 0. || bounds.height <= 0. {
--            return self.inner(batch, body.start, body.end, canvas);
-+            return self.held(batch, owner, body, canvas);
-         }
-         let area = canvas.t.bounds(bounds);
-         let reach = (filter.radius.abs() + 3. * filter.blur) * canvas.t.a.max(canvas.t.d);
-@@ -1524,7 +1538,7 @@ impl Painter<'_> {
-             area.height as f32,
-             reach as f32,
-         );
--        let result = self.inner(batch, body.start, body.end, canvas);
-+        let result = self.held(batch, owner, body, canvas);
-         let [gain, bias] = filter.threshold.unwrap_or([1., 0.]);
-         let [r, g, b, a] = filter.tint;
-         let arguments = [
-@@ -1558,6 +1572,7 @@ impl Painter<'_> {
-     fn shader_effect(
-         &mut self,
-         batch: &mut Batch<'_>,
-+        owner: u32,
-         body: std::ops::Range<usize>,
-         canvas: Canvas,
-         shell: Shell,
-@@ -1580,18 +1595,18 @@ impl Painter<'_> {
-             "scatter" => Some(11),
-             _ => None,
-         }) else {
--            return self.inner(batch, body.start, body.end, canvas);
-+            return self.held(batch, owner, body, canvas);
-         };
-         let bounds = shell.frame;
-         if !canvas.t.straight() || bounds.width <= 0. || bounds.height <= 0. {
--            return self.inner(batch, body.start, body.end, canvas);
-+            return self.held(batch, owner, body, canvas);
-         }
-         let passes = &shader.blurs;
-         if code == 0 && passes.is_empty() && shader.arguments[0][0] <= 0. {
--            return self.inner(batch, body.start, body.end, canvas);
-+            return self.held(batch, owner, body, canvas);
-         }
-         if code == 10 && passes.is_empty() {
--            return self.inner(batch, body.start, body.end, canvas);
-+            return self.held(batch, owner, body, canvas);
-         }
-         let read = match effect {
-             Some(effect) if effect.reaches => "",
-@@ -1615,7 +1630,7 @@ impl Painter<'_> {
-             area.height as f32,
-             reach as f32,
-         );
--        let result = self.inner(batch, body.start, body.end, canvas);
-+        let result = self.held(batch, owner, body, canvas);
-         for v in arguments {
-             crate::desktop::shader::loom_shader_argument(v[0], v[1], v[2], v[3]);
-         }
 diff --git a/rust/runtime/src/display/element_transition/exit_groups.rs b/rust/runtime/src/display/element_transition/exit_groups.rs
-index ceabd3a31..59879d45f 100644
+index fa46148a1..59879d45f 100644
 --- a/rust/runtime/src/display/element_transition/exit_groups.rs
 +++ b/rust/runtime/src/display/element_transition/exit_groups.rs
 @@ -321,7 +321,7 @@ impl PageLayout {
@@ -360,7 +180,7 @@ index ceabd3a31..59879d45f 100644
 +            Effect::Mix(_) if is_turned => return None,
 +            Effect::Project { .. } => (is_dressed, is_turned, is_clear) = (true, true, false),
              Effect::Opacity(by) => (is_dressed, is_clear) = (true, is_clear && *by == 1.),
--            Effect::Blur(_) => (is_dressed, is_clear) = (true, false),
+-            Effect::Blur(_) | Effect::Shadow { .. } | Effect::AlphaFilter(_) | Effect::Shader { .. } => (is_dressed, is_clear) = (true, false),
 +            Effect::Mix(_) | Effect::Blur(_) | Effect::Shadow { .. } | Effect::AlphaFilter(_) | Effect::Shader { .. } => (is_dressed, is_clear) = (true, false),
              Effect::Mask { kind, stencil, .. } => {
                  (is_dressed, is_clear) = (true, false);
@@ -369,69 +189,21 @@ index ceabd3a31..59879d45f 100644
  
  fn only_shifts(steps: &[Command]) -> bool {
      let [Command { step: Step::Group { effect: Effect::Transform(by), .. }, element, .. }, next, ..] = steps else { return false };
--    let dresses = matches!(next.step, Step::Group { effect: Effect::Project { .. } | Effect::Mix(_) | Effect::Opacity(_) | Effect::Blur(_) | Effect::Mask { .. }, .. });
+-    let dresses = matches!(next.step, Step::Group { effect, .. } if effect.is_look() || matches!(effect, Effect::Project { .. } | Effect::Mix(_)));
 +    let dresses = matches!(next.step, Step::Group { effect, .. } if effect.is_look());
      (by.a, by.b, by.c, by.d) == (1., 0., 0., 1.) && (next.element != *element || !dresses)
  }
  
 diff --git a/rust/runtime/src/display/scene.rs b/rust/runtime/src/display/scene.rs
-index a5106062b..eb459f4c7 100644
+index 8f468622e..79843c67d 100644
 --- a/rust/runtime/src/display/scene.rs
 +++ b/rust/runtime/src/display/scene.rs
-@@ -126,6 +126,12 @@ pub enum Effect {
-     Mask { kind: MaskKind, bounds: Frame, stencil: u32, operand: u32 },
+@@ -128,7 +128,7 @@ pub enum Effect {
+ 
+ impl Effect {
+     pub fn is_look(&self) -> bool {
+-        matches!(self, Self::AlphaFilter(_) | Self::Opacity(_) | Self::Blur(_) | Self::Shader { .. } | Self::Shadow { .. } | Self::Mask { .. })
++        matches!(self, Self::Project { .. } | Self::Mix(_) | Self::AlphaFilter(_) | Self::Opacity(_) | Self::Blur(_) | Self::Shader { .. } | Self::Shadow { .. } | Self::Mask { .. })
+     }
  }
  
-+impl Effect {
-+    pub fn is_look(&self) -> bool {
-+        matches!(self, Self::Project { .. } | Self::Mix(_) | Self::AlphaFilter(_) | Self::Opacity(_) | Self::Blur(_) | Self::Shader { .. } | Self::Shadow { .. } | Self::Mask { .. })
-+    }
-+}
-+
- #[derive(Clone, Copy, Debug, PartialEq)]
- pub enum Step {
-     Shadow { shell: Shell, offset: [f64; 2], radius: f64, color: Rgba },
-@@ -767,6 +773,11 @@ impl Pen<'_> {
-         self.put(Step::Group { effect, end: 0 });
-     }
- 
-+    fn has_look(&self) -> bool {
-+        let own = self.into.open.iter().rev().filter_map(|&at| self.into.commands.get(at as usize));
-+        own.take_while(|command| command.element == self.element).any(|command| matches!(command.step, Step::Group { effect, .. } if effect.is_look()))
-+    }
-+
-     pub(super) fn close(&mut self, above: usize) {
-         while self.into.open.len() > above {
-             let Some(at) = self.into.open.pop() else { return };
-@@ -776,8 +787,8 @@ impl Pen<'_> {
-             }
-             if now == at as usize + 1 {
-                 if matches!(self.into.commands[at as usize],
--                    Command { step: Step::Group { effect: Effect::Clip(_) | Effect::Opacity(_) | Effect::Blur(_) | Effect::Transform(_) | Effect::Mask { .. }, .. }, element, .. }
--                    if self.into.exits.leaves_from(element))
-+                    Command { step: Step::Group { effect, .. }, element, .. }
-+                    if (effect.is_look() || matches!(effect, Effect::Clip(_) | Effect::Transform(_))) && self.into.exits.leaves_from(element))
-                 {
-                     self.into.breaks += 1;
-                 } else {
-@@ -2406,6 +2417,10 @@ impl Traversal<'_> {
-         if !transparent && (effects.is_some() || paint.opacity != 1.0 || entrance.is_some() || pen.into.exits.dresses(e)) {
-             let fade = looped.as_ref().filter(|_| fades);
-             stencil = self.open_effects(&paint, effects, shell, entrance, fade, &mut pen);
-+            if pen.into.exits.dresses(e) && !pen.has_look() {
-+                pen.into.breaks += 1;
-+                pen.open(Effect::Opacity(1.0));
-+            }
-             if let Some(shader) = effects.and_then(|fx| fx.shader()) {
-                 let reach = shader.reach([frame.width, frame.height]);
-                 let read = crossing(frame, widened_clip(clip, reach));
-@@ -3460,9 +3475,6 @@ impl PageLayout {
-         }
-         if fade.is_some() || paint.opacity != 1.0 {
-             pen.open(Effect::Opacity(paint.opacity));
--        } else if blur <= 0. && effects.is_none_or(|effects| effects.mask().is_none()) && pen.into.exits.dresses(e) {
--            pen.into.breaks += 1;
--            pen.open(Effect::Opacity(1.0));
-         }
-         if blur > 0. {
-             if pen.into.bends {
