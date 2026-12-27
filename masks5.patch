@@ -1,0 +1,376 @@
+diff --git a/rust/render/exit_groups.rs b/rust/render/exit_groups.rs
+index 8c791e486..9c7420f5a 100644
+--- a/rust/render/exit_groups.rs
++++ b/rust/render/exit_groups.rs
+@@ -484,25 +484,45 @@ pub(super) fn keep_settled(
+     }
+     let count = || stage(|s| s.frame.items.len());
+     let (start, base, before) = (count(), batch.lenses.len(), batch.sources.len());
+-    let (waves, joined, swaps, stops) = (batch.waves.len(), batch.joined.len(), batch.swapped.len(), batch.stops.len());
+-    let (arrivals, marks) = (batch.arrivals.len(), batch.marks.found.len());
+-    let wholes = batch.wholes.len();
+-    let bending = batch.bending.take();
++    let (arrivals, marks, wholes) = (batch.arrivals.len(), batch.marks.found.len(), batch.wholes.len());
+     let keeps_wholes = std::mem::replace(&mut batch.keeps_wholes, true);
++    unshown(batch, |batch| {
++        let drawn = draw(batch);
++        batch.keeps_wholes = keeps_wholes;
++        drawn?;
++        let end = count();
++        if start < end {
++            let nested: Vec<_> = batch.arrivals[arrivals..].iter().map(|(_, slot, child)| (*slot - start, child.clone())).collect();
++            let marked = |source| Marked { arrivals: nested.clone(), slides: slides(batch, marks, scene, source, start..end), ..Marked::default() };
++            let mut kept: Vec<_> = leaving.iter().map(|source| captured(batch, source.id, start..end, [base, wholes], alpha, marked(source))).collect();
++            preserve(&mut kept);
++            batch.sources.truncate(before);
++            batch.sources.extend(kept.into_iter().filter(|kept| kept.saved.is_some()));
++        }
++        Ok(())
++    })
++}
++
++pub(super) fn keep(batch: &mut Batch<'_>, draw: impl FnOnce(&mut Batch<'_>) -> Result<(), Error>) -> Result<(), Error> {
++    let before = batch.sources.len();
++    unshown(batch, |batch| {
++        draw(batch)?;
++        preserve(&mut batch.sources[before..]);
++        let kept = batch.sources.split_off(before);
++        batch.sources.extend(kept.into_iter().filter(|kept| kept.saved.is_some()));
++        Ok(())
++    })
++}
++
++fn unshown(batch: &mut Batch<'_>, draw: impl FnOnce(&mut Batch<'_>) -> Result<(), Error>) -> Result<(), Error> {
++    let start = stage(|s| s.frame.items.len());
++    let (lenses, wholes, waves, stops) = (batch.lenses.len(), batch.wholes.len(), batch.waves.len(), batch.stops.len());
++    let (arrivals, marks, joined, swaps) = (batch.arrivals.len(), batch.marks.found.len(), batch.joined.len(), batch.swapped.len());
++    let bending = batch.bending.take();
+     let drawn = draw(batch);
+-    batch.keeps_wholes = keeps_wholes;
+     batch.bending = bending;
+     drawn?;
+-    let end = count();
+-    if start < end {
+-        let nested: Vec<_> = batch.arrivals[arrivals..].iter().map(|(_, slot, child)| (*slot - start, child.clone())).collect();
+-        let marked = |source| Marked { arrivals: nested.clone(), slides: slides(batch, marks, scene, source, start..end), ..Marked::default() };
+-        let mut kept: Vec<_> = leaving.iter().map(|source| captured(batch, source.id, start..end, [base, wholes], alpha, marked(source))).collect();
+-        preserve(&mut kept);
+-        batch.sources.truncate(before);
+-        batch.sources.extend(kept.into_iter().filter(|kept| kept.saved.is_some()));
+-    }
+-    batch.lenses.truncate(base);
++    batch.lenses.truncate(lenses);
+     batch.wholes.truncate(wholes);
+     batch.waves.truncate(waves);
+     batch.stops.truncate(stops);
+@@ -802,7 +822,7 @@ impl Groups {
+                     }
+                     let repositions = scales || geometry.is_some();
+                     let seen = stage(|s| s.visible_clip(None)).filter(|_| repositions || batch.has_edge);
+-                    if repositions && seen.is_none() {
++                    if (repositions || batch.has_edge) && seen.is_none() {
+                         return Ok(());
+                     }
+                     let has_skipped = !scene.exits.skipped.is_empty()
+diff --git a/rust/render/page_tests.rs b/rust/render/page_tests.rs
+index f41ad5fd5..436f90393 100644
+--- a/rust/render/page_tests.rs
++++ b/rust/render/page_tests.rs
+@@ -1464,6 +1464,46 @@ fn a_view_leaves_inside_a_small_or_turned_container() {
+     near(leave([1., 90.], [1., 90.], [0.5, 0.]), small);
+ }
+ 
++#[test]
++fn a_view_leaves_under_the_mask_of_its_container() {
++    use loom_render::runtime::{PageEvent, SlotId, StateInput};
++
++    let hex = concat!(
++        "4c4f4f4d06000c000573686f776e07233030666630300e7c666164652f312f6c696e65617207236666303030300a746f704c6561",
++        "64696e67072366666666666607636f6e74656e7406636972636c6506706572696f640576616c7565077368696d6d65720102090a",
++        "0001010200010101000012110004110005020a0003280b000328330005030013000001000f00012601000101110003110005040a",
++        "0003080b00030800020003020005050a0003280b000328020203110003110005060a0003140b0003280002000161000201050200",
++        "014f000507020406110004110005020a0003280b000328330005030013000001080f00012601000109020006020005050a000328",
++        "0b000328110005044f00050869000328010a110004110005020a0003280b0003283300050300130000010c0f0001260100010d11",
++        "0003110005040a0003080b00030800020005020005050a0003280b0003284f00080004000000000000e03f050b69000350020e0f",
++        "020003020005050a0003780b00032803070b10110000070000",
++    );
++    let bytes: Vec<_> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
++    let _guard = media::tests::exclusive();
++    let mut capture = Capture::open(60., 20., 1.).unwrap();
++    let mut surface = PageSurface { viewport: Size { width: 60., height: 20. }, ..Default::default() };
++    let mut host = NativeHost::default();
++    let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut host).unwrap();
++    let mut native = NativePage::default();
++    let mut shown = |is_shown, now| {
++        surface.now = now;
++        let snapshot = page.step(&[PageEvent::Set(SlotId(0), StateInput::Bool(is_shown))], &[], surface, &mut host).unwrap();
++        let scene = native.proof_scene(&snapshot).unwrap();
++        capture.render(scene.revision(), Input::Runtime(scene.frame())).unwrap();
++        let picture = capture.expose().unwrap();
++        [2, 10, 30, 55].map(|x| picture.get_pixel(x, 10).0).map(|[r, g, b, _]| [r, g, b])
++    };
++    let near = |shown: [[u8; 3]; 4], expected: [[u8; 3]; 4]| {
++        let mut colors = shown.as_flattened().iter().zip(expected.as_flattened());
++        assert!(colors.all(|(a, b)| a.abs_diff(*b) <= 1), "{shown:?} {expected:?}");
++    };
++    let (none, green) = ([0; 3], [0, 255, 0]);
++    shown(true, 1.);
++    near(shown(true, 2.), [none, green, green, [0, 89, 0]]);
++    shown(false, 3.);
++    near(shown(false, 3.5), [none, [0, 128, 0], [127, 128, 0], [0, 45, 0]]);
++}
++
+ #[test]
+ fn a_view_leaves_once_from_a_container_with_a_fill_and_a_clip() {
+     use loom_render::runtime::{PageEvent, SlotId, StateInput};
+diff --git a/rust/render/scene_batch.rs b/rust/render/scene_batch.rs
+index d0a3a47e4..743c74148 100644
+--- a/rust/render/scene_batch.rs
++++ b/rust/render/scene_batch.rs
+@@ -1237,8 +1237,8 @@ impl Painter<'_> {
+         if let Some([x, y]) = scene.exits.turned(own) {
+             (batch.exit_space, batch.scroll_snap) = (moved(-x, -y).then(canvas.t), [0.; 2]);
+         }
+-        let result = if scene.exits.is_open(own) {
+-            super::exit_groups::clipped(batch, scene, own, range, canvas.alpha, |batch, range| self.walk(batch, range, canvas))
++        let result = if scene.exits.is_open(own) && scene.exits.opens(range.start) {
++            self.opened(batch, own, range, canvas)
+         } else {
+             self.inner(batch, range.start, range.end, canvas)
+         };
+@@ -1246,6 +1246,10 @@ impl Painter<'_> {
+         result
+     }
+ 
++    fn opened(&mut self, batch: &mut Batch<'_>, own: u32, range: std::ops::Range<usize>, canvas: Canvas) -> Result<(), Error> {
++        super::exit_groups::clipped(batch, self.scene, own, range, canvas.alpha, |batch, range| self.walk(batch, range, canvas))
++    }
++
+     fn projected(
+         &mut self,
+         batch: &mut Batch<'_>,
+@@ -1683,8 +1687,10 @@ impl Painter<'_> {
+         operand: &MaskOperand,
+         index: u32,
+     ) -> Result<(), Error> {
++        let holds = self.scene.exits.leaves_from(owner);
+         let bare = |element: u32| {
+             element == owner
++                && !holds
+                 && self
+                     .layout
+                     .is_none_or(|p| p.layout.tree.nodes.get(owner as usize).is_some_and(|n| n.kids.count == 0))
+@@ -1702,6 +1708,7 @@ impl Painter<'_> {
+                     }
+                 } else { asset.size };
+                 let ink = if batch.depth == 0
++                    && !holds
+                     && let [command] = self.scene.commands[body.clone()]
+                     && command.element == owner
+                     && self.layout.is_none_or(|p| p.is_bare_fill(owner))
+@@ -1730,13 +1737,13 @@ impl Painter<'_> {
+             } else if let Some(fallback) = fallback {
+                 kind = *fallback;
+             } else {
+-                return self.walk(batch, body, canvas);
++                return self.opened(batch, owner, body, canvas);
+             }
+         }
+         let still = !self.layout.is_some_and(|p| p.moves(owner));
+         let extent = match (kind, operand) {
+             (MaskKind::Sweep | MaskKind::Shimmer, _) => {
+-                return self.swept(batch, body, canvas, kind, bounds, operand);
++                return self.swept(batch, owner, body, canvas, kind, bounds, operand);
+             }
+             (MaskKind::Content, _) => {
+                 if stencil.is_empty() {
+@@ -1865,7 +1872,7 @@ impl Painter<'_> {
+             (MaskKind::Image, _) => canvas.t.bounds(bounds),
+             _ => {
+                 let Some(shell) = kind.shell(bounds) else {
+-                    return self.walk(batch, body, canvas);
++                    return self.opened(batch, owner, body, canvas);
+                 };
+                 if still
+                     && batch.depth == 0
+@@ -1888,7 +1895,9 @@ impl Painter<'_> {
+         if grouped(batch, extent, false).is_none() {
+             return Ok(());
+         }
+-        let drawn = self.walk(batch, body, canvas);
++        let before = batch.sources.len();
++        let drawn = self.opened(batch, owner, body, canvas);
++        super::exit_groups::preserve(&mut batch.sources[before..]);
+         host::loom_group_next();
+         let ink = Canvas {
+             alpha: 1.,
+@@ -2006,9 +2015,11 @@ impl Painter<'_> {
+         Ok(())
+     }
+ 
++    #[allow(clippy::too_many_arguments)]
+     fn swept(
+         &mut self,
+         batch: &mut Batch<'_>,
++        owner: u32,
+         body: std::ops::Range<usize>,
+         canvas: Canvas,
+         kind: MaskKind,
+@@ -2023,7 +2034,7 @@ impl Painter<'_> {
+             .map(|(_, band)| *band)
+             .or_else(|| operand.at(bounds.width, 0.));
+         let (Some(band), true) = (band, canvas.t.straight()) else {
+-            return self.walk(batch, body, canvas);
++            return self.opened(batch, owner, body, canvas);
+         };
+         let scale = stage(|s| f64::from(s.scale)).max(1.);
+         let mut area = Edges::frame(canvas.t.bounds(bounds));
+@@ -2045,6 +2056,12 @@ impl Painter<'_> {
+             }
+         }
+         edges.push(area.right);
++        if self.scene.exits.sources.iter().any(|source| body.contains(&source.start)) {
++            let departing = self.departing.clone();
++            super::exit_groups::keep(batch, |batch| self.opened(batch, owner, body.clone(), canvas))?;
++            self.departing = departing;
++        }
++        let (kept, had_edge) = (batch.sources.len(), std::mem::replace(&mut batch.has_edge, true));
+         for pair in edges.windows(2) {
+             let [left, right] = [pair[0], pair[1]];
+             let strip = Edges {
+@@ -2058,10 +2075,12 @@ impl Painter<'_> {
+                 alpha: canvas.alpha * band.alpha(((left + right) / 2. - from) / by),
+                 ..canvas
+             };
+-            let result = self.walk(batch, body.clone(), inner);
++            let result = self.opened(batch, owner, body.clone(), inner);
++            batch.sources.truncate(kept);
+             host::loom_clip_pop();
+             result?;
+         }
++        batch.has_edge = had_edge;
+         Ok(())
+     }
+ 
+diff --git a/rust/runtime/src/display/element_transition/exit_groups.rs b/rust/runtime/src/display/element_transition/exit_groups.rs
+index 60e7316ed..ba95f56c1 100644
+--- a/rust/runtime/src/display/element_transition/exit_groups.rs
++++ b/rust/runtime/src/display/element_transition/exit_groups.rs
+@@ -1,6 +1,6 @@
+ use super::{Departure, ExitStyle, FRAME, Grid, InstanceId, Kind, NIL, PageLayout, Side, Size, Stage, sides};
+ use crate::display::{
+-    ExitColor, ExitOpacity, ExitSlides, Op, Rgba, Turn,
++    ExitColor, ExitOpacity, ExitSlides, MaskKind, Op, Rgba, Turn,
+     affine::Affine,
+     keyframes::{Channel, ExitScale, Playing},
+     motion::{ExitGeometry, Track},
+@@ -649,7 +649,7 @@ impl ExitGroups {
+         !self.active.is_empty()
+     }
+ 
+-    pub(crate) fn leaves_from(&self, element: u32) -> bool {
++    pub fn leaves_from(&self, element: u32) -> bool {
+         let hosted = |host: Host| host.is_some_and(|(host, _)| host == element);
+         self.sources.iter().any(|source| hosted(source.host) || hosted(source.parent))
+             || self.samples.iter().any(|sample| sample.host == Some(element))
+@@ -1236,12 +1236,14 @@ struct Look {
+ }
+ 
+ fn dressed(steps: &[Command]) -> Option<Look> {
+-    let first = steps.first()?;
+-    let (mut content, mut is_dressed, mut is_turned, mut is_clear, mut is_clipped) = (0, false, false, true, false);
++    let [Command { element: own, step: Step::Group { end: last, .. }, .. }, ..] = steps else { return None };
++    let start = (*last as usize).checked_sub(steps.len())?;
++    let (mut content, mut until) = (0, steps.len());
++    let (mut is_dressed, mut is_turned, mut is_clear, mut is_clipped) = (false, false, true, false);
+     while !is_clipped
+         && let Some(Command { element, step: Step::Group { effect, end }, .. }) = steps.get(content)
+-        && *element == first.element
+-        && matches!(first.step, Step::Group { end: last, .. } if last == *end)
++        && element == own
++        && end == last
+     {
+         match effect {
+             Effect::Transform(by) if content == 0 => {
+@@ -1251,6 +1253,12 @@ fn dressed(steps: &[Command]) -> Option<Look> {
+             Effect::Mix(_) | Effect::Project { .. } if is_turned => return None,
+             Effect::Opacity(by) => (is_dressed, is_clear) = (true, is_clear && *by == 1.),
+             Effect::Blur(_) => (is_dressed, is_clear) = (true, false),
++            Effect::Mask { kind, stencil, .. } => {
++                (is_dressed, is_clear) = (true, false);
++                if *kind == MaskKind::Content {
++                    until = until.min((*stencil as usize).checked_sub(start)?);
++                }
++            }
+             Effect::Clip(_) if is_dressed => (is_clipped, is_clear) = (true, false),
+             _ => break,
+         }
+@@ -1259,27 +1267,25 @@ fn dressed(steps: &[Command]) -> Option<Look> {
+     if !is_dressed {
+         return None;
+     }
+-    let clip = if is_clipped { None } else { own_clip(steps, content) };
++    let clip = if is_clipped { None } else { own_clip(steps.get(..until)?, *own, start, content) };
+     Some(Look {
+         is_turned,
+         is_clipped: is_clipped || clip.is_some(),
+         is_clear: is_clear && clip.is_none(),
+-        content: clip.unwrap_or(content..steps.len()),
++        content: clip.unwrap_or(content..until),
+     })
+ }
+ 
+-fn own_clip(steps: &[Command], mut at: usize) -> Option<Range<usize>> {
+-    let [Command { element: own, step: Step::Group { end: last, .. }, .. }, ..] = steps else { return None };
+-    let start = (*last as usize).checked_sub(steps.len())?;
++fn own_clip(steps: &[Command], own: u32, start: usize, mut at: usize) -> Option<Range<usize>> {
+     while let Some(Command { element, step, .. }) = steps.get(at)
+-        && element == own
++        && *element == own
+     {
+         let end = match step {
+             Step::Group { end, .. } => (*end as usize).checked_sub(start)?.max(at + 1),
+             _ => at + 1,
+         };
+         if matches!(step, Step::Group { effect: Effect::Clip(_), .. }) {
+-            let is_last = steps.get(end..)?.iter().all(|command| command.element == *own);
++            let is_last = steps.get(end..)?.iter().all(|command| command.element == own);
+             return is_last.then_some(at + 1..end);
+         }
+         at = end;
+@@ -1289,7 +1295,7 @@ fn own_clip(steps: &[Command], mut at: usize) -> Option<Range<usize>> {
+ 
+ fn only_shifts(steps: &[Command]) -> bool {
+     let [Command { step: Step::Group { effect: Effect::Transform(by), .. }, element, .. }, next, ..] = steps else { return false };
+-    let dresses = matches!(next.step, Step::Group { effect: Effect::Project { .. } | Effect::Mix(_) | Effect::Opacity(_) | Effect::Blur(_), .. });
++    let dresses = matches!(next.step, Step::Group { effect: Effect::Project { .. } | Effect::Mix(_) | Effect::Opacity(_) | Effect::Blur(_) | Effect::Mask { .. }, .. });
+     (by.a, by.b, by.c, by.d) == (1., 0., 0., 1.) && (next.element != *element || !dresses)
+ }
+ 
+diff --git a/rust/runtime/src/display/scene.rs b/rust/runtime/src/display/scene.rs
+index dfdbe5a47..c5c7f5d9b 100644
+--- a/rust/runtime/src/display/scene.rs
++++ b/rust/runtime/src/display/scene.rs
+@@ -2355,7 +2355,12 @@ impl Traversal<'_> {
+         let mut stencil = None;
+         if !transparent && (effects.is_some() || paint.opacity != 1.0 || entrance.is_some() || pen.into.exits.dresses(e)) {
+             let fade = looped.as_ref().filter(|_| fades);
++            let first = pen.into.commands.len();
+             stencil = self.open_effects(&paint, effects, shell, entrance, fade, &mut pen);
++            if pen.into.commands.len() == first && pen.into.exits.dresses(e) {
++                pen.into.breaks += 1;
++                pen.open(Effect::Opacity(1.0));
++            }
+             if let Some(shader) = effects.and_then(|fx| fx.shader()) {
+                 let reach = shader.reach([frame.width, frame.height]);
+                 let read = crossing(frame, widened_clip(clip, reach));
+@@ -3402,9 +3407,6 @@ impl PageLayout {
+         }
+         if fade.is_some() || paint.opacity != 1.0 {
+             pen.open(Effect::Opacity(paint.opacity));
+-        } else if blur <= 0. && pen.into.exits.dresses(e) {
+-            pen.into.breaks += 1;
+-            pen.open(Effect::Opacity(1.0));
+         }
+         if blur > 0. {
+             if pen.into.bends {
