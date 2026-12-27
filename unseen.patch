@@ -1,8 +1,8 @@
 diff --git a/rust/render/exit_groups.rs b/rust/render/exit_groups.rs
-index 8ec29d67c..304cfd717 100644
+index b2118a996..620643e00 100644
 --- a/rust/render/exit_groups.rs
 +++ b/rust/render/exit_groups.rs
-@@ -158,6 +158,45 @@ pub(super) fn walk(
+@@ -163,6 +163,45 @@ pub(super) fn walk(
              scroll_snap: batch.scroll_snap, lenses, joined, id: source.id, items: start..end, skip, shadow_alphas, fades, matched, saved: None,
          });
      }
@@ -48,7 +48,7 @@ index 8ec29d67c..304cfd717 100644
      Ok(())
  }
  
-@@ -256,12 +295,10 @@ impl Groups {
+@@ -261,12 +300,10 @@ impl Groups {
          {
              self.previous
                  .retain(|(src, _)| scene.exits.samples.iter().any(|s| s.id == src.id));
@@ -121,10 +121,10 @@ index 65145f993..50f6c0355 100644
 +    assert!((63..=65).contains(&pixels[2][0]), "{pixels:?}");
 +}
 diff --git a/rust/render/src/page_paint.rs b/rust/render/src/page_paint.rs
-index 58dd232b3..d7a8de61e 100644
+index ff94983a3..ec01b8c36 100644
 --- a/rust/render/src/page_paint.rs
 +++ b/rust/render/src/page_paint.rs
-@@ -252,7 +252,11 @@ impl<'a> PagePaint<'a> {
+@@ -254,7 +254,11 @@ impl<'a> PagePaint<'a> {
              let mut transform = crate::geometry::Affine::IDENTITY;
              let mut opacity = 1.;
              let mut stack: Vec<(usize, crate::geometry::Affine, f64)> = Vec::new();
@@ -136,7 +136,7 @@ index 58dd232b3..d7a8de61e 100644
                  while let Some(&(end, saved_t, saved_a)) = stack.last() {
                      if end > index {
                          break;
-@@ -276,6 +280,9 @@ impl<'a> PagePaint<'a> {
+@@ -278,6 +282,9 @@ impl<'a> PagePaint<'a> {
                              };
                              transform = next.then(transform);
                          }
@@ -147,7 +147,7 @@ index 58dd232b3..d7a8de61e 100644
                              stack.push((end as usize, transform, opacity));
                              opacity *= by;
 diff --git a/rust/render/tests/runtime.rs b/rust/render/tests/runtime.rs
-index 4b38b285a..e1d59c9ff 100644
+index e438b40f9..be5371261 100644
 --- a/rust/render/tests/runtime.rs
 +++ b/rust/render/tests/runtime.rs
 @@ -3329,6 +3329,34 @@ HStack(spacing: 0) {
@@ -183,10 +183,10 @@ index 4b38b285a..e1d59c9ff 100644
 +}
 +
  #[test]
- fn exiting_child_inside_rounded_clip_stays_hosted_by_that_clip() {
-     use loom_runtime::{
+ fn a_search_field_draws_its_own_icons_when_the_theme_has_no_pictures() {
+     use loom_render::{
 diff --git a/rust/runtime/src/display/element_transition.rs b/rust/runtime/src/display/element_transition.rs
-index 766d52455..3b79c5ef9 100644
+index 236eec982..91b834023 100644
 --- a/rust/runtime/src/display/element_transition.rs
 +++ b/rust/runtime/src/display/element_transition.rs
 @@ -1,6 +1,6 @@
@@ -212,7 +212,7 @@ index 766d52455..3b79c5ef9 100644
          let mut at = self.layout.tree.n(e).parent;
          while at != NIL {
 diff --git a/rust/runtime/src/display/element_transition/exit_groups.rs b/rust/runtime/src/display/element_transition/exit_groups.rs
-index ae285be39..f0a4cdf17 100644
+index 947acefca..bfac9bcbf 100644
 --- a/rust/runtime/src/display/element_transition/exit_groups.rs
 +++ b/rust/runtime/src/display/element_transition/exit_groups.rs
 @@ -40,6 +40,7 @@ struct Place {
@@ -231,7 +231,7 @@ index ae285be39..f0a4cdf17 100644
      pub sources: Vec<Source>,
      pub samples: Vec<Sample>,
      pub skipped: Vec<(u64, u32)>,
-@@ -644,10 +646,15 @@ impl ExitGroups {
+@@ -651,10 +653,15 @@ impl ExitGroups {
                      open.clear();
                      continue;
                  }
@@ -251,7 +251,7 @@ index ae285be39..f0a4cdf17 100644
                  let kept = open.iter().zip(chain.iter().rev()).take_while(|((element, _), owner)| element == *owner).count();
                  open.truncate(kept);
                  for (_, source) in &open {
-@@ -662,6 +669,7 @@ impl ExitGroups {
+@@ -669,6 +676,7 @@ impl ExitGroups {
                  for &element in chain.iter().rev().skip(kept) {
                      let index = self.source(page, element, commands, (first, host), start..at, now);
                      if let Some(source) = index.and_then(|index| self.sources.get_mut(index)) {
@@ -259,7 +259,7 @@ index ae285be39..f0a4cdf17 100644
                          source.fades.extend(fade.clone());
                          if let Some(matched) = page.matched_owner(command.element, source.element) {
                              record_matched(&mut source.matched, start..at, matched);
-@@ -733,6 +741,7 @@ impl ExitGroups {
+@@ -740,6 +748,7 @@ impl ExitGroups {
              scale: page.exit_scale(steps.first()?, element, now),
              motion,
              scope,
