@@ -1,0 +1,77 @@
+diff --git a/rust/runtime/src/display/element_transition/exit_groups.rs b/rust/runtime/src/display/element_transition/exit_groups.rs
+index 626e868a0..46e2df813 100644
+--- a/rust/runtime/src/display/element_transition/exit_groups.rs
++++ b/rust/runtime/src/display/element_transition/exit_groups.rs
+@@ -864,7 +864,7 @@ impl ExitGroups {
+                     _ => at + 1,
+                 };
+                 let container = match command.step {
+-                    Step::Group { effect: Effect::Clip(_), .. } => Some((start + 1, false)),
++                    Step::Group { effect: Effect::Clip(_), .. } => Some((start + 1..at, false)),
+                     _ => commands.get(start..at).and_then(dressed).and_then(|look| {
+                         if look.is_turned {
+                             let turn = turns.binary_search_by_key(&start, |&(at, _)| at).ok()?;
+@@ -874,17 +874,17 @@ impl ExitGroups {
+                         if !look.is_clipped {
+                             self.dressed.push(command.element);
+                         }
+-                        Some((start + look.content, look.is_clear))
++                        Some((start + look.content.start..start + look.content.end, look.is_clear))
+                     }),
+                 };
+                 if let Some((content, is_clear)) = container
+-                    && content < at
++                    && !content.is_empty()
+                     && at <= end
+                     && pending.len() < LIMIT
+                 {
+                     let parent = command.element;
+                     let clip = Some((parent, page.identity(parent).0));
+-                    pending.push((content, at, clip, clip, if is_clear { keeper } else { clip }));
++                    pending.push((content.start, content.end, clip, clip, if is_clear { keeper } else { clip }));
+                 }
+                 if start + 1 < at
+                     && at <= end
+@@ -1219,7 +1219,7 @@ fn dressed_around(page: &PageLayout, dressed: &[u32], inner: u32, outer: Option<
+ }
+ 
+ struct Look {
+-    content: usize,
++    content: Range<usize>,
+     is_turned: bool,
+     is_clipped: bool,
+     is_clear: bool,
+@@ -1246,7 +1246,32 @@ fn dressed(steps: &[Command]) -> Option<Look> {
+         }
+         content += 1;
+     }
+-    is_dressed.then_some(Look { content, is_turned, is_clipped, is_clear })
++    let clip = own_clip(steps, content).filter(|_| is_dressed && !is_clipped);
++    Some(Look {
++        is_turned,
++        is_clipped: is_clipped || clip.is_some(),
++        is_clear: is_clear && clip.is_none(),
++        content: clip.unwrap_or(content..steps.len()),
++    })
++    .filter(|_| is_dressed)
++}
++
++fn own_clip(steps: &[Command], mut at: usize) -> Option<Range<usize>> {
++    let [Command { element: own, step: Step::Group { end: last, .. }, .. }, ..] = steps else { return None };
++    let start = (*last as usize).checked_sub(steps.len())?;
++    while let Some(Command { element, step, .. }) = steps.get(at)
++        && element == own
++    {
++        let end = match step {
++            Step::Group { end, .. } => (*end as usize).checked_sub(start)?.max(at + 1),
++            _ => at + 1,
++        };
++        if matches!(step, Step::Group { effect: Effect::Clip(_), .. }) {
++            return Some(at + 1..end);
++        }
++        at = end;
++    }
++    None
+ }
+ 
+ fn only_shifts(steps: &[Command]) -> bool {
