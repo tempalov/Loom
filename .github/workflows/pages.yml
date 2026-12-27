@@ -1,0 +1,62 @@
+name: Pages
+on:
+  push:
+    branches: [pages-check]
+permissions:
+  contents: read
+env:
+  LOOM_REPO: TelegramMessenger/Loom
+  LOOM_REF: rust
+  PAGES: qr.studio,instantPage.article,avatar.constructor
+jobs:
+  pages:
+    runs-on: macos-26
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: check }
+      - name: Sources
+        run: |
+          x=$(ls -d /Applications/Xcode_26*.app | grep -v beta | sort -V | tail -1); sudo xcode-select -s "$x"
+          sw_vers; sysctl hw.ncpu hw.memsize; swift --version; rustup --version
+          mkdir -p tg/packages && git clone -q --filter=blob:none --no-checkout --depth 1 --branch loom https://github.com/TelegramMessenger/telegram-macos.git app
+          git -C app log -1 --format='app %H %cI'
+          git -C app archive HEAD Resources/tgs Telegram-Mac/en.lproj/Localizable.strings packages/LoomTelegram packages/LocalAnimations ':(glob)packages/*/Sources/**/Loom/**' ':(glob)packages/*/Sources/Loom/**' | tar x -C tg
+          git clone -q --branch "$LOOM_REF" "https://github.com/$LOOM_REPO.git" tg/packages/Loom; git -C tg/packages/Loom log -1 --format='Loom %H %cI %s'
+          [ ! -f check/fix.patch ] || git -C tg/packages/Loom apply --verbose "$PWD/check/fix.patch"
+          xcrun -f metal && xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            out/gpui
+          key: gpui-${{ github.run_id }}
+          restore-keys: gpui-
+      - name: Rust
+        run: |
+          out=$PWD/out; mkdir -p "$out/lib"; cd tg/packages/Loom
+          (cd rust && CARGO_TARGET_DIR=$out/rust cargo build --release --locked -p loom-bridge && CARGO_TARGET_DIR=$out/rust cargo build --release --locked -p loom-runtime --example proof-session) 2>&1 | grep -v "^warning\|Compiling\|^ \|^$" | tail -20
+          (cd Devkit/gpui && CARGO_TARGET_DIR=$out/gpui cargo rustc --release --locked --lib --crate-type cdylib --features capture) 2>&1 | tail -4
+          cp "$out/gpui/release/libloom_gpui.dylib" "$out/lib/"; install_name_tool -id "$out/lib/libloom_gpui.dylib" "$out/lib/libloom_gpui.dylib"
+          CARGO_TARGET_DIR=$out/gpui python3 -B rust/runtime-proof/native/build.py "$out/native" 2>&1 | tail -4; ls -la "$out/gpui/release/loom-proof-pixels"
+      - name: Swift
+        run: |
+          out=$PWD/out; cd tg/packages/Loom
+          export LOOM_RUST_LIBRARY=$out/rust/release LOOM_PHYSICS_LIBRARY=$out/rust/release LOOM_PORTABLE=1 LOOM_RUNTIME_PROOF=1 LOOM_PIXEL_PROOF=1
+          swift build -c release --disable-sandbox --scratch-path "$out/swift" -Xlinker "-L$out/lib" -Xlinker -lloom_gpui --product loom-runtime-record > "$out/swift.log" 2>&1 || { grep -n "error:" "$out/swift.log" | head -30; tail -30 "$out/swift.log"; exit 1; }
+          tail -2 "$out/swift.log"; otool -L "$out/swift/release/loom-runtime-record" | head
+      - name: Pages
+        run: |
+          out=$PWD/out
+          python3 -B check/pages.py tg/packages/Loom tg "$out/proof" "$out/swift/release/loom-runtime-record" "$out/rust/release/examples/proof-session" "$out/gpui/release/loom-proof-pixels" "$PAGES" $(cat check/options 2>/dev/null) 2>&1 | tee "$out/pages.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pages
+          path: |
+            out/pages.log
+            out/proof/pictures
+            out/proof/differences-*.json
+            out/proof/projection/results.jsonl
+          retention-days: 14
