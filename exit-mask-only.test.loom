@@ -1,0 +1,9 @@
+test "views leave inside containers that are masked" {
+    advance(100)
+    handle("hide")
+    advance(16)
+    advance(100)
+    advance(100)
+    advance(100)
+    advance(300)
+}
