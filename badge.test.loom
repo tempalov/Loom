@@ -1,0 +1,12 @@
+test "a timer badge leaves and comes" {
+    advance(100)
+    handle("hide")
+    advance(16)
+    advance(50)
+    advance(100)
+    advance(400)
+    handle("show")
+    advance(16)
+    advance(100)
+    advance(400)
+}
