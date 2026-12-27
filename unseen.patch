@@ -1,5 +1,5 @@
 diff --git a/rust/render/exit_groups.rs b/rust/render/exit_groups.rs
-index b2118a996..620643e00 100644
+index 3af895699..a2d72d999 100644
 --- a/rust/render/exit_groups.rs
 +++ b/rust/render/exit_groups.rs
 @@ -163,6 +163,45 @@ pub(super) fn walk(
@@ -66,10 +66,10 @@ index b2118a996..620643e00 100644
              self.previous.clear();
          }
 diff --git a/rust/render/runtime_tests.rs b/rust/render/runtime_tests.rs
-index 65145f993..50f6c0355 100644
+index 65145f993..a8d264290 100644
 --- a/rust/render/runtime_tests.rs
 +++ b/rust/render/runtime_tests.rs
-@@ -1574,3 +1574,50 @@ fn picture_mask_tints_a_bare_fill_without_a_group_like_swift() {
+@@ -1574,3 +1574,60 @@ fn picture_mask_tints_a_bare_fill_without_a_group_like_swift() {
      resources.1 = Some(layout);
      assert!(drawn(&resources, 0, bounds, 0., color, false).1 > 0);
  }
@@ -120,6 +120,16 @@ index 65145f993..50f6c0355 100644
 +    assert_eq!((pixels[0][0], pixels[1][0], pixels[3][0]), (0, 0, 0), "{pixels:?}");
 +    assert!((63..=65).contains(&pixels[2][0]), "{pixels:?}");
 +}
++
++#[test]
++fn a_view_that_leaves_before_its_keyframes_showed_it_goes_on_growing_too() {
++    let page = "4c4f4f4d060009000573686f776e0723666630303030086475726174696f6e076f706163697479057363616c650e7c666164652f312f6c696e6561720a746f704c656164696e67137374727563747572616c416e696d6174696f6e020303040501080001010200010101000004110005110005020a00033c0b00033c4800080003020602030003020602049a9999999999c93f0302330005060013000001000f00012601000101020003020005070a0003500b00035001020300000801030000";
++    let steps: [(f64, &[u32]); 3] = [(1., &[0]), (1.5, &[]), (2., &[])];
++    let inside = leaving_pixels(page, &steps, [8, 8]);
++    let outside = leaving_pixels(page, &steps, [4, 4]);
++    assert!((63..=65).contains(&inside[2][0]), "{inside:?}");
++    assert_eq!((inside[1][0], outside[2][0], inside[3][0]), (0, 0, 0), "{inside:?} {outside:?}");
++}
 diff --git a/rust/render/src/page_paint.rs b/rust/render/src/page_paint.rs
 index ff94983a3..ec01b8c36 100644
 --- a/rust/render/src/page_paint.rs
@@ -147,10 +157,10 @@ index ff94983a3..ec01b8c36 100644
                              stack.push((end as usize, transform, opacity));
                              opacity *= by;
 diff --git a/rust/render/tests/runtime.rs b/rust/render/tests/runtime.rs
-index e438b40f9..be5371261 100644
+index b421681e2..67cc09910 100644
 --- a/rust/render/tests/runtime.rs
 +++ b/rust/render/tests/runtime.rs
-@@ -3329,6 +3329,34 @@ HStack(spacing: 0) {
+@@ -3330,6 +3330,34 @@ HStack(spacing: 0) {
      assert!((control.width - 400.).abs() < 1e-6, "control={control:?}");
  }
  
@@ -212,7 +222,7 @@ index 236eec982..91b834023 100644
          let mut at = self.layout.tree.n(e).parent;
          while at != NIL {
 diff --git a/rust/runtime/src/display/element_transition/exit_groups.rs b/rust/runtime/src/display/element_transition/exit_groups.rs
-index 947acefca..bfac9bcbf 100644
+index 4cd2d02ae..a3831a7bc 100644
 --- a/rust/runtime/src/display/element_transition/exit_groups.rs
 +++ b/rust/runtime/src/display/element_transition/exit_groups.rs
 @@ -40,6 +40,7 @@ struct Place {
@@ -231,7 +241,7 @@ index 947acefca..bfac9bcbf 100644
      pub sources: Vec<Source>,
      pub samples: Vec<Sample>,
      pub skipped: Vec<(u64, u32)>,
-@@ -651,10 +653,15 @@ impl ExitGroups {
+@@ -654,10 +656,15 @@ impl ExitGroups {
                      open.clear();
                      continue;
                  }
@@ -251,7 +261,7 @@ index 947acefca..bfac9bcbf 100644
                  let kept = open.iter().zip(chain.iter().rev()).take_while(|((element, _), owner)| element == *owner).count();
                  open.truncate(kept);
                  for (_, source) in &open {
-@@ -669,6 +676,7 @@ impl ExitGroups {
+@@ -672,6 +679,7 @@ impl ExitGroups {
                  for &element in chain.iter().rev().skip(kept) {
                      let index = self.source(page, element, commands, (first, host), start..at, now);
                      if let Some(source) = index.and_then(|index| self.sources.get_mut(index)) {
@@ -259,7 +269,17 @@ index 947acefca..bfac9bcbf 100644
                          source.fades.extend(fade.clone());
                          if let Some(matched) = page.matched_owner(command.element, source.element) {
                              record_matched(&mut source.matched, start..at, matched);
-@@ -740,6 +748,7 @@ impl ExitGroups {
+@@ -729,7 +737,8 @@ impl ExitGroups {
+         let parent = page.layout.tree.host(element).map(|e| (e, page.identity(e).0));
+         let parent_origin = parent.map_or([0.; 2], |(parent, _)| page.content_origin(parent, true));
+         let frame = page.shown_frame(element);
+-        let steps = commands.get(range.clone())?;
++        let is_unseen = self.unseen.binary_search(&range.start).is_ok();
++        let steps = commands.get(range.start + usize::from(is_unseen)..range.end)?;
+         let motion = if let Some(placement) = page.exit_geometry(element, frame, steps, &departure) {
+             Some(ExitMotion::Geometry(placement))
+         } else if let Some(center) = page.movers.moving_center(element)
+@@ -743,6 +752,7 @@ impl ExitGroups {
              scale: page.exit_scale(steps.first()?, element, now),
              motion,
              scope,
@@ -268,10 +288,10 @@ index 947acefca..bfac9bcbf 100644
              parent,
              parent_origin,
 diff --git a/rust/runtime/src/display/keyframes.rs b/rust/runtime/src/display/keyframes.rs
-index e64c7a6f4..baffa47e9 100644
+index a97324629..6edb7f785 100644
 --- a/rust/runtime/src/display/keyframes.rs
 +++ b/rust/runtime/src/display/keyframes.rs
-@@ -570,6 +570,10 @@ impl ExitOpacity {
+@@ -629,6 +629,10 @@ impl ExitOpacity {
          (initial > 0.001).then_some(Self { track, initial })
      }
  
@@ -296,10 +316,10 @@ index 3f3e2273b..b61857520 100644
  mod keyframes;
  mod letters;
 diff --git a/rust/runtime/src/display/scene.rs b/rust/runtime/src/display/scene.rs
-index 97fa8521c..5baae07df 100644
+index ed6f62176..a8b34beb8 100644
 --- a/rust/runtime/src/display/scene.rs
 +++ b/rust/runtime/src/display/scene.rs
-@@ -277,6 +277,11 @@ impl Scene {
+@@ -282,6 +282,11 @@ impl Scene {
              .map_or([0.; 2], |index| self.turn_origins[index].1)
      }
  
@@ -311,15 +331,15 @@ index 97fa8521c..5baae07df 100644
      fn clear(&mut self) {
          self.timer_wall = None;
          self.swaps.clear();
-@@ -285,6 +290,7 @@ impl Scene {
+@@ -290,6 +295,7 @@ impl Scene {
          self.turn_origins.clear();
          self.commands.clear();
          self.entering_media.clear();
 +        self.exits.unseen.clear();
+         self.front = 0;
          self.scrubbers.clear();
          self.icons.clear();
-         self.specks.clear();
-@@ -535,7 +541,7 @@ impl Pen<'_> {
+@@ -544,7 +550,7 @@ impl Pen<'_> {
                  && !matches!(self.into.commands[at as usize], Command { step: Step::Group { effect: Effect::Clip(_), .. }, element, .. }
                      if self.into.exits.leaves_from(element))
              {
@@ -328,7 +348,7 @@ index 97fa8521c..5baae07df 100644
              }
          }
      }
-@@ -1633,6 +1639,11 @@ impl Traversal<'_> {
+@@ -1650,6 +1656,11 @@ impl Traversal<'_> {
          }
          let effects = owned_effects.as_deref().or_else(|| self.effects.get(&e).map(Arc::as_ref));
          let leaf = leaf || effects.is_some_and(|fx| fx.bends_below);
@@ -337,13 +357,13 @@ index 97fa8521c..5baae07df 100644
 +        if returns {
 +            paint.opacity = entrance.map_or(1., |p| p.opacity);
 +        }
-         if !transparent && (paint.opacity <= UNSEEN || side == Some(None) || effects.is_some_and(|fx| fx.one_sided)) {
+         if !transparent && (paint.opacity <= UNSEEN || side == Some(None) || effects.is_some_and(|fx| self.shows_back(e, fx))) {
              let enters = !unseen && entrance.is_some();
-             let is_awaited = kind != Kind::Scene3D && self.matching.matches_views && !effects.is_some_and(|fx| fx.one_sided);
-@@ -1664,6 +1675,10 @@ impl Traversal<'_> {
+             let is_awaited = kind != Kind::Scene3D && self.matching.matches_views && !effects.is_some_and(|fx| self.shows_back(e, fx));
+@@ -1681,6 +1692,10 @@ impl Traversal<'_> {
          }
          let above = into.open.len();
-         let mut pen = Pen { element: e, instance: self.instance_of(e), into };
+         let mut pen = Pen { element: e, instance: self.instance_of(e), unseen: false, into };
 +        if returns {
 +            pen.into.exits.unseen.push(pen.into.commands.len());
 +            pen.open(Effect::Opacity(0.));
@@ -351,7 +371,7 @@ index 97fa8521c..5baae07df 100644
          let swap = self.open_swap(e, scope, frame, &mut pen);
          let row_flight = if transforms && !self.row_flights.is_empty() {
              self.row_flight(e)
-@@ -2109,7 +2124,7 @@ impl Traversal<'_> {
+@@ -2134,7 +2149,7 @@ impl Traversal<'_> {
          }
          if pen.into.commands.len() == first { pen.into.turn_origins.truncate(first_turn); }
          if is_flat {

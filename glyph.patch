@@ -1,5 +1,5 @@
 diff --git a/rust/render/desktop_counter.rs b/rust/render/desktop_counter.rs
-index 2b7d05ca0..fe6f23656 100644
+index 255e2a2d3..70a4085e5 100644
 --- a/rust/render/desktop_counter.rs
 +++ b/rust/render/desktop_counter.rs
 @@ -30,7 +30,7 @@ struct Counter {

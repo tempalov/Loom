@@ -19,7 +19,7 @@ if args.stage in ("all", "prepare"):
     base.mkdir(parents=True, exist_ok=True)
     found = corpus.telegram(args.telegram, base / "telegram"); rows = []
     for i, name in enumerate(names):
-        path = next((p for p in found if p.name == name + ".loom"), None)
+        own = Path(__file__).resolve().parent / (name + ".loom"); path = own if own.is_file() else next((p for p in found if p.name == name + ".loom"), None)
         if path is None: print(name, "not in the corpus"); continue
         env = dict(os.environ, LOOM_PROOF_PROFILE=str(base / "telegram/profile")); bundle = base / "bundles" / str(i)
         row = dict(page=str(path), bundle=str(bundle), recorded=False, same=False)
