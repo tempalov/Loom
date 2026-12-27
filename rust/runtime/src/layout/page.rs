@@ -37,6 +37,7 @@ pub(super) const STEPS: u16 = 65;
 pub(super) const CONTENT_INSETS: u16 = 245;
 const SERIES: u16 = 207;
 const CHART_OPTIONS: u16 = 211;
+const MATCHED_GEOMETRY: u16 = 73;
 pub(super) const GLASS_WAVE: u16 = 279;
 const SPANS: u16 = 125;
 const MAX_SPANS: usize = 512;
@@ -1152,6 +1153,7 @@ impl PageLayout {
         let doc_tag = (doc.tree.nodes.len(), doc.tree.properties.len(), doc.vectors().len());
         if self.templates.sync_doc(&mut self.layout.tree, doc_tag) || self.revision == 0 {
             self.doc_has_targets = super::geometry::has_target_bindings(&doc.tree.properties);
+            self.matching.declared = doc.tree.properties.iter().any(|p| p.key == MATCHED_GEOMETRY);
         }
         self.templates.sync_limits(&mut self.layout.tree, self.limits);
         if self.revision == 0 || self.const_inks_gen != self.theme.generation() {

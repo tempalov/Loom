@@ -15,6 +15,7 @@ struct Travel {
 
 #[derive(Default)]
 pub(crate) struct Matches {
+    pub declared: bool,
     ids: Map<u32, Arc<str>>,
     shown: Map<u32, Frame>,
     radii: Map<u32, [f64; 4]>,

@@ -1304,9 +1304,10 @@ impl Traversal<'_> {
         let layer = self.layer(e, own);
         let mut ignored = None;
         let shown = self.moved(e, kind, layer, scope, &mut ignored);
-        let opacity = shown.map_or(self.paints[e as usize].opacity, |s| s.opacity)
-            * self.entrances.pose(e).map_or(1.0, |p| p.opacity);
-        if opacity <= UNSEEN || self.effects.get(&e).is_some_and(|fx| fx.one_sided) {
+        let entrance = self.entrances.pose(e);
+        let opacity = shown.map_or(self.paints[e as usize].opacity, |s| s.opacity) * entrance.map_or(1.0, |p| p.opacity);
+        let is_matchable = entrance.is_some() && self.matching.declared;
+        if opacity <= UNSEEN && !is_matchable || self.effects.get(&e).is_some_and(|fx| fx.one_sided) {
             return;
         }
         if leaf || kind == Kind::Scene3D {
@@ -1455,7 +1456,8 @@ impl Traversal<'_> {
         }
         let effects = owned_effects.as_deref().or_else(|| self.effects.get(&e).map(Arc::as_ref));
         let leaf = leaf || effects.is_some_and(|fx| fx.bends_below);
-        if !transparent && (paint.opacity <= UNSEEN || effects.is_some_and(|fx| fx.one_sided)) {
+        let is_matchable = entrance.is_some() && self.matching.declared;
+        if !transparent && (paint.opacity <= UNSEEN && !is_matchable || effects.is_some_and(|fx| fx.one_sided)) {
             if !unseen && entrance.is_some() && self.movers.lending {
                 let inner = Scope { origin: [frame.x, frame.y], ..*scope };
                 self.move_inside(e, &inner, &mut into.wake);
