@@ -14,6 +14,7 @@ ZStack(alignment: .topLeading) {
             Rect().gradient(colors: [color, "#101010"], start: [0, 0], end: [1, 1]).frame(width: 150, height: 150).cornerRadius(75).transition("fade/0.2|fade/0.2").id("back." + color)
         }
         ZStack {
+            Rect().background("#ffffff").frame(width: 120, height: 2).offset(y: 50)
             for text in [shown] key text {
                 Text(text).font(size: 80, weight: .bold, design: .rounded).color("#ffffff").lineLimit(1).offset(y: 4).scale(zoom)
                     .keyframes(opacity: [0, 1], scale: [0.1, 1.1, 1], duration: 0.2, opacityCurve: "easeOut")
