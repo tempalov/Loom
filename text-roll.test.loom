@@ -1,0 +1,31 @@
+test "digits turn in after the pending text" {
+    advance(100)
+    handle("begin")
+    advance(16)
+    advance(50)
+    advance(50)
+    advance(100)
+    advance(100)
+    advance(100)
+    advance(50)
+    advance(100)
+}
+
+test "a new text or size during the roll stands at once and the next start rolls again" {
+    advance(100)
+    handle("begin")
+    advance(100)
+    handle("change")
+    advance(50)
+    advance(500)
+    handle("begin")
+    advance(150)
+    handle("grow")
+    advance(50)
+    advance(400)
+    handle("wait")
+    advance(50)
+    handle("begin")
+    advance(200)
+    advance(300)
+}

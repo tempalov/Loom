@@ -1,0 +1,81 @@
+name: Pages
+on:
+  push:
+    branches: [pages-new]
+concurrency:
+  group: pages-new
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  LOOM_REPO: TelegramMessenger/Loom
+jobs:
+  pages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: check }
+      - name: Room and libraries
+        run: |
+          sudo rm -r /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          sudo apt-get update -q; sudo apt-get install -y -q libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config fonts-dejavu fonts-liberation
+          curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+          df -h / | tail -1; nproc; free -g | sed -n 2p
+      - uses: swift-actions/setup-swift@v3
+        with: { swift-version: '6.2.3' }
+      - name: Sources
+        run: |
+          swift --version; rustup --version
+          git clone -q --filter=blob:none --no-checkout --depth 1 --branch loom https://github.com/TelegramMessenger/telegram-macos.git tg
+          git -C tg sparse-checkout set --no-cone /Resources/tgs /Telegram-Mac/en.lproj/Localizable.strings /packages/LoomTelegram /packages/LocalAnimations '/packages/*/Sources/**/Loom/' '/packages/*/Sources/Loom/'
+          git -C tg checkout -q loom; git -C tg log -1 --format='app %H %cI'
+          git clone -q --branch rust "https://github.com/$LOOM_REPO.git" tg/packages/Loom; git -C tg/packages/Loom checkout -q "$(cat check/base)"; git -C tg/packages/Loom log -1 --format='Loom %H %cI %s'
+          python3 check/lrpatch.py "$PWD/tg/packages/Loom/"; git -C tg/packages/Loom diff --stat
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            out/gpui
+            out/swift
+          key: linux-${{ github.run_id }}
+          restore-keys: linux-
+      - name: Rust
+        run: |
+          out=$PWD/out; mkdir -p "$out/lib" "$out/swiftlib" "$out/px"; cd tg/packages/Loom
+          (cd Devkit/gpui && CARGO_TARGET_DIR=$out/gpui cargo rustc --release --locked --lib --crate-type cdylib --features capture) 2>&1 | tail -3
+          cp "$out/gpui/release/libloom_gpui.so" "$out/lib/"; ln -sf ../lib/libloom_gpui.so "$out/swiftlib/libloom_bridge.so"
+          CARGO_TARGET_DIR=$out/gpui python3 -B rust/runtime-proof/native/build.py "$out/native" 2>&1 | tail -3; cp "$out/gpui/release/loom-proof-pixels" "$out/px/before"
+          (cd rust && CARGO_TARGET_DIR=$out/rust cargo build --release --locked -p loom-runtime --example proof-session) 2>&1 | tail -2; df -h / | tail -1
+      - name: Swift
+        run: |
+          out=$PWD/out; cd tg/packages/Loom
+          export LOOM_RUST_LIBRARY=$out/swiftlib LOOM_PHYSICS_LIBRARY=$out/swiftlib LOOM_PORTABLE=1 LOOM_RUNTIME_PROOF=1 LOOM_PIXEL_PROOF=1
+          swift build -c release --disable-sandbox --scratch-path "$out/swift" -Xlinker "-L$out/lib" -Xlinker -lloom_gpui -Xlinker -rpath -Xlinker "$out/lib" -Xlinker -rpath -Xlinker "$out/swiftlib" --product loom-runtime-record > "$out/swift.log" 2>&1 || { grep -n "error" "$out/swift.log" | head -30; tail -30 "$out/swift.log"; exit 1; }
+          tail -2 "$out/swift.log"; df -h / | tail -1
+      - name: Repairs
+        run: |
+          out=$PWD/out; cd tg/packages/Loom
+          for p in "$GITHUB_WORKSPACE"/check/*.patch; do
+            n=$(basename "$p" .patch); git apply "$p"; CARGO_TARGET_DIR=$out/gpui python3 -B rust/runtime-proof/native/build.py "$out/native-$n" 2>&1 | tail -3; cp "$out/gpui/release/loom-proof-pixels" "$out/px/$n"; git apply -R "$p"
+          done; ls -la "$out/px"
+      - name: Pages
+        run: |
+          out=$PWD/out; export LD_LIBRARY_PATH=$out/lib:$out/swiftlib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}; stage=all
+          for n in before $(cd check; ls *.patch | sed 's/.patch//'); do
+            echo "=== $n"; python3 -B check/pages.py tg/packages/Loom tg "$out/proof" "$out/swift/release/loom-runtime-record" "$out/rust/release/examples/proof-session" "$out/px/$n" "$(cat check/pages)" --stage $stage --keep 2 2>&1 | grep -v "stand-in" | cut -c1-1500; stage=pixels
+          done | tee "$out/pages.log"
+      - name: Recordings
+        if: always()
+        run: tar czf out/recordings.tgz -C out/proof --exclude=telegram/packages --exclude=pictures . && ls -la out/recordings.tgz
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pages-linux
+          path: |
+            out/pages.log
+            out/swift.log
+            out/recordings.tgz
+            out/proof/pictures
+          retention-days: 14

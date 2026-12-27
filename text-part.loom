@@ -1,0 +1,21 @@
+state from = 0
+state to = 99
+on part(a, b) {
+    from = a
+    to = b
+}
+ZStack(alignment: .topLeading) {
+    VStack(spacing: 4, alignment: .leading) {
+        Text("Alice Wonder").font(size: 24, weight: "bold").color("#ffffff").lineLimit(1).glyphRange(from, to)
+        Text("one 😀 two").font(size: 20).color("#ff8080").glyphRange(from, to)
+        Text("UQBy4mR3kV0p9QwErTyUiOp").font(size: 15, design: "monospaced").color("#80ff80").frame(width: 100).glyphRange(from, to)
+        Text("a long name is cut here").font(size: 15).color("#80ffff").lineLimit(1).frame(width: 90).glyphRange(from, to)
+        Text("שלום abc").font(size: 18).color("#ffff80").glyphRange(from, to)
+        Text(spans: [["text": "red", "color": "#ff0000"], ["text": "green", "color": "#00ff00", "strike": true], ["text": "blue", "color": "#4040ff"]]).font(size: 18).glyphRange(from, to)
+        ZStack(alignment: .topLeading) {
+            for i in range(6) key i {
+                Text("letter").font(size: 18).color("#ffffff").glyphRange(i, i + 1).offset(x: i * 3, y: i).opacity(1 - i / 8)
+            }
+        }
+    }.padding(8)
+}.fillWidth().fillHeight().background("#202020")
