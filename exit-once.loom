@@ -1,7 +1,7 @@
 state shown = true
 on hide() { shown = false }
 ZStack(alignment: .topLeading) {
-    Rect().gradient(colors: ["#204060", "#604020"], start: [0, 0], end: [1, 1]).frame(width: 400, height: 520)
+    Rect().gradient(colors: ["#204060", "#604020"], start: [0, 0], end: [1, 1]).frame(width: 400, height: 645)
     ZStack(alignment: .topLeading) {
         Rect().background("#80a0ff").frame(width: 40, height: 40).opacity(0.8)
         Rect().background("#30ff60").frame(width: 20, height: 20).offset(x: 44, y: 44)
@@ -86,4 +86,25 @@ ZStack(alignment: .topLeading) {
             Rect().background("#ff6030").frame(width: 60, height: 60).transition("|shrink@0.4/0.4/linear")
         }
     }.frame(width: 80, height: 80).clip().opacity(0.5).margin(leading: 265, top: 395)
+    ZStack(alignment: .topLeading) {
+        Rect().background("#80a0ff").frame(width: 40, height: 40).opacity(0.8)
+        Rect().background("#30ff60").frame(width: 20, height: 20).offset(x: 44, y: 44)
+        if shown {
+            Rect().background("#ff6030").frame(width: 60, height: 60).transition("|fade/0.4/linear")
+        }
+    }.frame(width: 80, height: 80).background("#3060ff").cornerRadius(16).clip().border(top: 6, bottom: 6, color: "#ffffff").opacity(0.5).margin(leading: 15, top: 520)
+    ZStack(alignment: .topLeading) {
+        Rect().background("#80a0ff").frame(width: 40, height: 40).opacity(0.8)
+        Rect().background("#30ff60").frame(width: 20, height: 20).offset(x: 44, y: 44)
+        if shown {
+            Rect().background("#ff6030").frame(width: 60, height: 60).transition("|shrink@0.4/0.4/linear")
+        }
+    }.frame(width: 80, height: 80).background("#3060ff").cornerRadius(16).clip().border(top: 6, bottom: 6, color: "#ffffff").margin(leading: 140, top: 520)
+    ZStack(alignment: .topLeading) {
+        Rect().background("#80a0ff").frame(width: 40, height: 40).opacity(0.8)
+        Rect().background("#30ff60").frame(width: 20, height: 20).offset(x: 44, y: 44)
+        if shown {
+            Rect().background("#ff6030").frame(width: 60, height: 60).transition("|fade/0.4/linear")
+        }
+    }.frame(width: 80, height: 80).background("#3060ff").cornerRadius(16).clip().border(top: 6, bottom: 6, color: "#ffffff").blur(2).margin(leading: 265, top: 520)
 }.fillWidth().fillHeight().background("#202020")
