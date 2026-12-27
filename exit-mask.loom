@@ -60,7 +60,8 @@ ZStack(alignment: .topLeading) {
         if shown {
             Rect().background("#ff6030").frame(width: 50, height: 50).offset(x: 10, y: 10).transition("|fade/0.4/linear")
         }
-    }.frame(width: 80, height: 80).mask("circle").margin(leading: 265, top: 270)
+        Rect().background("#30ff60").frame(width: 20, height: 20).offset(x: 44, y: 44)
+    }.frame(width: 80, height: 80).mask(["value": "shimmer", "period": 0.7]).margin(leading: 265, top: 270)
     ZStack(alignment: .topLeading) {
         if shown {
             Rect().background("#ff6030").frame(width: 50, height: 50).offset(x: 10, y: 10).transition("|shrink@0.4/0.4/linear")
@@ -86,7 +87,7 @@ ZStack(alignment: .topLeading) {
             Rect().background("#ff6030").frame(width: 50, height: 50).offset(x: 10, y: 10).transition("|fade/0.4/linear")
         }
         Rect().background("#30ff60").frame(width: 20, height: 20).offset(x: 44, y: 44)
-    }.frame(width: 80, height: 80).mask(path: "M10 10 L70 70", stroke: 20, cap: "round").blur(1).margin(leading: 15, top: 520)
+    }.frame(width: 80, height: 80).mask(path: "M10 10 L70 70", stroke: 20, cap: "round").margin(leading: 15, top: 520)
     ZStack(alignment: .topLeading) {
         Rect().background("#3060ff").frame(width: 80, height: 80).opacity(0.8)
         if shown {

@@ -1,32 +1,109 @@
+diff --git a/rust/render/exit_groups.rs b/rust/render/exit_groups.rs
+index e1ee8c2e4..e9d7c43c7 100644
+--- a/rust/render/exit_groups.rs
++++ b/rust/render/exit_groups.rs
+@@ -484,25 +484,45 @@ pub(super) fn keep_settled(
+     }
+     let count = || stage(|s| s.frame.items.len());
+     let (start, base, before) = (count(), batch.lenses.len(), batch.sources.len());
+-    let (waves, joined, swaps, stops) = (batch.waves.len(), batch.joined.len(), batch.swapped.len(), batch.stops.len());
+-    let (arrivals, marks) = (batch.arrivals.len(), batch.marks.found.len());
+-    let wholes = batch.wholes.len();
+-    let bending = batch.bending.take();
++    let (arrivals, marks, wholes) = (batch.arrivals.len(), batch.marks.found.len(), batch.wholes.len());
+     let keeps_wholes = std::mem::replace(&mut batch.keeps_wholes, true);
++    unshown(batch, |batch| {
++        let drawn = draw(batch);
++        batch.keeps_wholes = keeps_wholes;
++        drawn?;
++        let end = count();
++        if start < end {
++            let nested: Vec<_> = batch.arrivals[arrivals..].iter().map(|(_, slot, child)| (*slot - start, child.clone())).collect();
++            let marked = |source| Marked { arrivals: nested.clone(), slides: slides(batch, marks, scene, source, start..end), ..Marked::default() };
++            let mut kept: Vec<_> = leaving.iter().map(|source| captured(batch, source.id, start..end, [base, wholes], alpha, marked(source))).collect();
++            preserve(&mut kept);
++            batch.sources.truncate(before);
++            batch.sources.extend(kept.into_iter().filter(|kept| kept.saved.is_some()));
++        }
++        Ok(())
++    })
++}
++
++pub(super) fn keep(batch: &mut Batch<'_>, draw: impl FnOnce(&mut Batch<'_>) -> Result<(), Error>) -> Result<(), Error> {
++    let before = batch.sources.len();
++    unshown(batch, |batch| {
++        draw(batch)?;
++        preserve(&mut batch.sources[before..]);
++        let kept = batch.sources.split_off(before);
++        batch.sources.extend(kept.into_iter().filter(|kept| kept.saved.is_some()));
++        Ok(())
++    })
++}
++
++fn unshown(batch: &mut Batch<'_>, draw: impl FnOnce(&mut Batch<'_>) -> Result<(), Error>) -> Result<(), Error> {
++    let start = stage(|s| s.frame.items.len());
++    let (lenses, wholes, waves, stops) = (batch.lenses.len(), batch.wholes.len(), batch.waves.len(), batch.stops.len());
++    let (arrivals, marks, joined, swaps) = (batch.arrivals.len(), batch.marks.found.len(), batch.joined.len(), batch.swapped.len());
++    let bending = batch.bending.take();
+     let drawn = draw(batch);
+-    batch.keeps_wholes = keeps_wholes;
+     batch.bending = bending;
+     drawn?;
+-    let end = count();
+-    if start < end {
+-        let nested: Vec<_> = batch.arrivals[arrivals..].iter().map(|(_, slot, child)| (*slot - start, child.clone())).collect();
+-        let marked = |source| Marked { arrivals: nested.clone(), slides: slides(batch, marks, scene, source, start..end), ..Marked::default() };
+-        let mut kept: Vec<_> = leaving.iter().map(|source| captured(batch, source.id, start..end, [base, wholes], alpha, marked(source))).collect();
+-        preserve(&mut kept);
+-        batch.sources.truncate(before);
+-        batch.sources.extend(kept.into_iter().filter(|kept| kept.saved.is_some()));
+-    }
+-    batch.lenses.truncate(base);
++    batch.lenses.truncate(lenses);
+     batch.wholes.truncate(wholes);
+     batch.waves.truncate(waves);
+     batch.stops.truncate(stops);
+@@ -800,7 +820,7 @@ impl Groups {
+                     }
+                     let repositions = scales || geometry.is_some();
+                     let seen = stage(|s| s.visible_clip(None)).filter(|_| repositions || batch.has_edge);
+-                    if repositions && seen.is_none() {
++                    if (repositions || batch.has_edge) && seen.is_none() {
+                         return Ok(());
+                     }
+                     let has_skipped = !scene.exits.skipped.is_empty()
 diff --git a/rust/render/scene_batch.rs b/rust/render/scene_batch.rs
-index c4c91c82a..3a24f77cc 100644
+index c4c91c82a..c4747a72d 100644
 --- a/rust/render/scene_batch.rs
 +++ b/rust/render/scene_batch.rs
-@@ -1171,14 +1171,21 @@ impl Painter<'_> {
+@@ -1171,14 +1171,24 @@ impl Painter<'_> {
          if let Some([x, y]) = own.and_then(|own| scene.exits.turned(own)) {
              (batch.exit_space, batch.scroll_snap) = (moved(-x, -y).then(canvas.t), [0.; 2]);
          }
 -        let result = match own.filter(|&own| scene.exits.is_open(own)) {
 -            Some(own) => super::exit_groups::clipped(batch, scene, own, range, canvas.alpha, |batch, range| self.walk(batch, range, canvas)),
-+        let result = match own.filter(|&own| scene.exits.opens(own, range.start)) {
-+            Some(own) => self.opened(batch, own, range, canvas),
++        let result = match self.host(range.start) {
++            Some(_) => self.opened(batch, range, canvas),
              None => self.inner(batch, range.start, range.end, canvas),
          };
          (batch.exit_space, batch.scroll_snap) = outer;
          result
      }
  
-+    fn opened(&mut self, batch: &mut Batch<'_>, own: u32, range: std::ops::Range<usize>, canvas: Canvas) -> Result<(), Error> {
-+        if !self.scene.exits.opens(own, range.start) {
-+            return self.walk(batch, range, canvas);
-+        }
++    fn host(&self, at: usize) -> Option<u32> {
++        let own = self.scene.commands.get(at.checked_sub(1)?)?.element;
++        self.scene.exits.opens(own, at).then_some(own)
++    }
++
++    fn opened(&mut self, batch: &mut Batch<'_>, range: std::ops::Range<usize>, canvas: Canvas) -> Result<(), Error> {
++        let Some(own) = self.host(range.start) else { return self.walk(batch, range, canvas) };
 +        super::exit_groups::clipped(batch, self.scene, own, range, canvas.alpha, |batch, range| self.walk(batch, range, canvas))
 +    }
 +
      fn projected(
          &mut self,
          batch: &mut Batch<'_>,
-@@ -1617,8 +1624,10 @@ impl Painter<'_> {
+@@ -1617,8 +1627,10 @@ impl Painter<'_> {
          operand: &MaskOperand,
          index: u32,
      ) -> Result<(), Error> {
@@ -37,7 +114,7 @@ index c4c91c82a..3a24f77cc 100644
                  && self
                      .layout
                      .is_none_or(|p| p.layout.tree.nodes.get(owner as usize).is_some_and(|n| n.kids.count == 0))
-@@ -1637,6 +1646,7 @@ impl Painter<'_> {
+@@ -1637,6 +1649,7 @@ impl Painter<'_> {
                      }
                  } else { asset.size };
                  let ink = if batch.depth == 0
@@ -45,35 +122,71 @@ index c4c91c82a..3a24f77cc 100644
                      && let [command] = self.scene.commands[body.clone()]
                      && command.element == owner
                      && self.layout.is_none_or(|p| p.is_bare_fill(owner))
-@@ -1665,7 +1675,7 @@ impl Painter<'_> {
+@@ -1665,7 +1678,7 @@ impl Painter<'_> {
              } else if let Some(fallback) = fallback {
                  kind = *fallback;
              } else {
 -                return self.walk(batch, body, canvas);
-+                return self.opened(batch, owner, body, canvas);
++                return self.opened(batch, body, canvas);
              }
          }
          let still = !self.layout.is_some_and(|p| p.moves(owner));
-@@ -1800,7 +1810,7 @@ impl Painter<'_> {
+@@ -1800,7 +1813,7 @@ impl Painter<'_> {
              (MaskKind::Image, _) => canvas.t.bounds(bounds),
              _ => {
                  let Some(shell) = kind.shell(bounds) else {
 -                    return self.walk(batch, body, canvas);
-+                    return self.opened(batch, owner, body, canvas);
++                    return self.opened(batch, body, canvas);
                  };
                  if still
                      && batch.depth == 0
-@@ -1823,7 +1833,9 @@ impl Painter<'_> {
+@@ -1823,7 +1836,9 @@ impl Painter<'_> {
          if grouped(batch, extent, false).is_none() {
              return Ok(());
          }
 -        let drawn = self.walk(batch, body, canvas);
 +        let before = batch.sources.len();
-+        let drawn = self.opened(batch, owner, body, canvas);
++        let drawn = self.opened(batch, body, canvas);
 +        super::exit_groups::preserve(&mut batch.sources[before..]);
          host::loom_group_next();
          let ink = Canvas {
              alpha: 1.,
+@@ -1958,7 +1973,7 @@ impl Painter<'_> {
+             .map(|(_, band)| *band)
+             .or_else(|| operand.at(bounds.width, 0.));
+         let (Some(band), true) = (band, canvas.t.straight()) else {
+-            return self.walk(batch, body, canvas);
++            return self.opened(batch, body, canvas);
+         };
+         let scale = stage(|s| f64::from(s.scale)).max(1.);
+         let mut area = Edges::frame(canvas.t.bounds(bounds));
+@@ -1980,6 +1995,12 @@ impl Painter<'_> {
+             }
+         }
+         edges.push(area.right);
++        if self.scene.exits.sources.iter().any(|source| source.scope == body.start) {
++            let departing = self.departing.clone();
++            super::exit_groups::keep(batch, |batch| self.opened(batch, body.clone(), canvas))?;
++            self.departing = departing;
++        }
++        let (kept, had_edge) = (batch.sources.len(), std::mem::replace(&mut batch.has_edge, true));
+         for pair in edges.windows(2) {
+             let [left, right] = [pair[0], pair[1]];
+             let strip = Edges {
+@@ -1993,10 +2014,12 @@ impl Painter<'_> {
+                 alpha: canvas.alpha * band.alpha(((left + right) / 2. - from) / by),
+                 ..canvas
+             };
+-            let result = self.walk(batch, body.clone(), inner);
++            let result = self.opened(batch, body.clone(), inner);
++            batch.sources.truncate(kept);
+             host::loom_clip_pop();
+             result?;
+         }
++        batch.has_edge = had_edge;
+         Ok(())
+     }
+ 
 diff --git a/rust/runtime/src/display/element_transition/exit_groups.rs b/rust/runtime/src/display/element_transition/exit_groups.rs
 index b6812832e..9ab038cc5 100644
 --- a/rust/runtime/src/display/element_transition/exit_groups.rs
