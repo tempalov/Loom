@@ -2,6 +2,9 @@ name: Pages
 on:
   push:
     branches: [pages-check]
+concurrency:
+  group: pages
+  cancel-in-progress: true
 permissions:
   contents: read
 env:
@@ -19,9 +22,9 @@ jobs:
         run: |
           x=$(ls -d /Applications/Xcode_26*.app | grep -v beta | sort -V | tail -1); sudo xcode-select -s "$x"
           sw_vers; sysctl hw.ncpu hw.memsize; swift --version; rustup --version
-          mkdir -p tg/packages && git clone -q --filter=blob:none --no-checkout --depth 1 --branch loom https://github.com/TelegramMessenger/telegram-macos.git app
-          git -C app log -1 --format='app %H %cI'
-          git -C app archive HEAD Resources/tgs Telegram-Mac/en.lproj/Localizable.strings packages/LoomTelegram packages/LocalAnimations ':(glob)packages/*/Sources/**/Loom/**' ':(glob)packages/*/Sources/Loom/**' | tar x -C tg
+          git clone -q --filter=blob:none --no-checkout --depth 1 --branch loom https://github.com/TelegramMessenger/telegram-macos.git tg
+          git -C tg sparse-checkout set --no-cone /Resources/tgs /Telegram-Mac/en.lproj/Localizable.strings /packages/LoomTelegram /packages/LocalAnimations '/packages/*/Sources/**/Loom/' '/packages/*/Sources/Loom/'
+          git -C tg checkout -q loom; git -C tg log -1 --format='app %H %cI'; mkdir -p tg/packages; ls tg/packages | wc -l
           git clone -q --branch "$LOOM_REF" "https://github.com/$LOOM_REPO.git" tg/packages/Loom; git -C tg/packages/Loom log -1 --format='Loom %H %cI %s'
           [ ! -f check/fix.patch ] || git -C tg/packages/Loom apply --verbose "$PWD/check/fix.patch"
           xcrun -f metal && xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
