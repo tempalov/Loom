@@ -1,0 +1,568 @@
+diff --git a/rust/render/exit_groups.rs b/rust/render/exit_groups.rs
+index 8ec29d67c..828d1edfc 100644
+--- a/rust/render/exit_groups.rs
++++ b/rust/render/exit_groups.rs
+@@ -158,6 +158,43 @@ pub(super) fn walk(
+             scroll_snap: batch.scroll_snap, lenses, joined, id: source.id, items: start..end, skip, shadow_alphas, fades, matched, saved: None,
+         });
+     }
++    for source in sources().filter(|source| source.is_unseen) {
++        hold_unseen(batch, source, &mut draw)?;
++    }
++    Ok(())
++}
++
++fn hold_unseen(
++    batch: &mut Batch<'_>,
++    source: &drawing::ExitSource,
++    draw: &mut impl FnMut(&mut Batch<'_>, Range<usize>) -> Result<(), Error>,
++) -> Result<(), Error> {
++    let marks = || stage(|s| (s.frame.items.len(), s.frame.stops.len()));
++    let ((start, stops), held) = (marks(), batch.sources.len());
++    let (lenses, joined, skips) = (batch.lenses.len(), batch.joined.len(), batch.exit_skips.len());
++    draw(batch, source.start + 1..source.end)?;
++    let items = start..marks().0;
++    batch.sources.push(Source {
++        lenses: batch.lenses.split_off(lenses),
++        joined: batch.joined.split_off(joined).into_iter().map(|(_, lens)| lens).collect(),
++        id: source.id,
++        skip: batch.exit_skips.split_off(skips),
++        fades: source.fades.iter().take(1).map(|(_, track)| (items.clone(), track.clone())).collect(),
++        matched: source.matched.iter().take(1).map(|&(_, element)| (items.clone(), element)).collect(),
++        items,
++        saved: None,
++    });
++    preserve(&mut batch.sources[held..]);
++    let mut index = 0;
++    batch.sources.retain(|source| {
++        index += 1;
++        index <= held || source.saved.is_some()
++    });
++    stage(|s| {
++        s.frame.items.truncate(start);
++        s.frame.stops.truncate(stops);
++        s.layers.forget(start);
++    });
+     Ok(())
+ }
+ 
+@@ -256,12 +293,10 @@ impl Groups {
+         {
+             self.previous
+                 .retain(|(src, _)| scene.exits.samples.iter().any(|s| s.id == src.id));
+-            if let Some(recorded) = &next.frame {
+-                self.previous.extend(sources.into_iter().map(|mut src| {
+-                    let frame = src.saved.take().unwrap_or_else(|| recorded.clone());
+-                    (src, frame)
+-                }));
+-            }
++            self.previous.extend(sources.into_iter().filter_map(|mut src| {
++                let frame = src.saved.take().or_else(|| next.frame.clone())?;
++                Some((src, frame))
++            }));
+         } else {
+             self.previous.clear();
+         }
+diff --git a/rust/render/runtime_tests.rs b/rust/render/runtime_tests.rs
+index 1c9cf04dd..1d743ad11 100644
+--- a/rust/render/runtime_tests.rs
++++ b/rust/render/runtime_tests.rs
+@@ -1516,3 +1516,50 @@ fn picture_mask_tints_a_bare_fill_without_a_group_like_swift() {
+     resources.1 = Some(layout);
+     assert!(drawn(&resources, 0, bounds, 0., color, false).1 > 0);
+ }
++
++fn leaving_pixels(page: &str, steps: &[(f64, &[u32])], at: [u32; 2]) -> Vec<[u8; 4]> {
++    use loom_render::list::Trust;
++    use loom_render::runtime::{Page, PageEvent, PageLayout, PageSurface, Size, SlotId, StateInput};
++    struct LayoutOnly<'a>(&'a PageLayout);
++    impl loom_render::runtime::Bindings for LayoutOnly<'_> {
++        fn layout(&self) -> Option<&PageLayout> {
++            Some(self.0)
++        }
++    }
++    let bytes: Vec<u8> = (0..page.len()).step_by(2).map(|i| u8::from_str_radix(&page[i..i + 2], 16).unwrap()).collect();
++    let _guard = media::tests::exclusive();
++    let mut capture = Capture::open(40., 40., 1.).unwrap();
++    let mut measure = DesktopMeasurer::new(1.);
++    let mut surface = PageSurface { viewport: Size { width: 40., height: 40. }, now: 1., ..PageSurface::default() };
++    let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut measure).unwrap();
++    let (mut pixels, mut pixel) = (Vec::new(), [0; 4]);
++    for (index, (now, leaving)) in std::iter::once(&(1., &[][..])).chain(steps).enumerate() {
++        surface.now = *now;
++        let events: Vec<_> = leaving.iter().map(|&slot| PageEvent::Set(SlotId(slot), StateInput::Bool(false))).collect();
++        let shown = page.step(&events, &[], surface, &mut measure).unwrap();
++        let revision = Revision { session: 1, display: index as u64 + 1, resources: 1 };
++        let frame = RuntimeFrame { display: shown.display, resources: &LayoutOnly(shown.layout) };
++        if let Some(image) = capture.render(revision, Input::Runtime(frame)).unwrap() {
++            pixel = image.get_pixel(at[0], at[1]).0;
++        }
++        pixels.push(pixel);
++    }
++    pixels
++}
++
++#[test]
++fn views_that_leave_one_after_the_other_keep_the_order_of_the_page() {
++    let page = "4c4f4f4d06000800056669727374067365636f6e6407236666303030300e7c666164652f312f6c696e65617207233030303066660a746f704c656164696e67137374727563747572616c416e696d6174696f6e01010700020102020200020101000101010007110004110005030a0003280b000328330005040013000001000f00012601000101110004110005050a0003280b000328330005040013000001030f00012601010104020003020005060a0003500b0003500202050600000800030000";
++    let together = leaving_pixels(page, &[(1., &[0, 1]), (1., &[]), (1.5, &[])], [5, 5]);
++    let apart = leaving_pixels(page, &[(1., &[1]), (1., &[0]), (1.5, &[])], [5, 5]);
++    assert_eq!(apart, together);
++    assert!(apart[3][2] > apart[3][0], "{apart:?}");
++}
++
++#[test]
++fn a_view_that_leaves_before_its_keyframes_showed_it_goes_on_playing_them() {
++    let page = "4c4f4f4d060008000573686f776e0723666630303030086475726174696f6e076f7061636974790e7c666164652f312f6c696e6561720a746f704c656164696e67137374727563747572616c416e696d6174696f6e0202030401070001010200010101000004110005110005020a0003280b000328480008000302060203000302330005050013000001000f00012601000101020003020005060a0003500b00035001020300000801030000";
++    let pixels = leaving_pixels(page, &[(1., &[0]), (1.5, &[]), (2., &[])], [5, 5]);
++    assert_eq!((pixels[0][0], pixels[1][0], pixels[3][0]), (0, 0, 0), "{pixels:?}");
++    assert!((63..=65).contains(&pixels[2][0]), "{pixels:?}");
++}
+diff --git a/rust/render/src/page_paint.rs b/rust/render/src/page_paint.rs
+index 1669977d1..d7a8de61e 100644
+--- a/rust/render/src/page_paint.rs
++++ b/rust/render/src/page_paint.rs
+@@ -252,7 +252,11 @@ impl<'a> PagePaint<'a> {
+             let mut transform = crate::geometry::Affine::IDENTITY;
+             let mut opacity = 1.;
+             let mut stack: Vec<(usize, crate::geometry::Affine, f64)> = Vec::new();
++            let mut hidden_until = 0;
+             for (index, command) in drawing.commands.iter().enumerate() {
++                if index < hidden_until {
++                    continue;
++                }
+                 while let Some(&(end, saved_t, saved_a)) = stack.last() {
+                     if end > index {
+                         break;
+@@ -276,6 +280,9 @@ impl<'a> PagePaint<'a> {
+                             };
+                             transform = next.then(transform);
+                         }
++                        crate::drawing::Effect::Opacity(_) if drawing.exits.unseen.binary_search(&index).is_ok() => {
++                            hidden_until = end as usize;
++                        }
+                         crate::drawing::Effect::Opacity(by) => {
+                             stack.push((end as usize, transform, opacity));
+                             opacity *= by;
+@@ -328,6 +335,14 @@ impl<'a> PagePaint<'a> {
+                     _ => {}
+                 }
+             }
++            for command in &drawing.entering_media {
++                let crate::drawing::Step::Control { frame, .. } = command.step else { continue };
++                let (element, instance) = (command.element, command.instance);
++                let layer = DisplayLayer { element, instance, frame, clip: frame, opacity: 0., ops: 0 };
++                if let Some(slot) = self.media_slot(&layer)? {
++                    found.push(PresentedMedia { layer, slot, transform: crate::geometry::Affine::IDENTITY, opacity: 0. });
++                }
++            }
+             return Ok(found);
+         }
+         for entry in self.presented_media(layout, display) {
+diff --git a/rust/render/tests/runtime.rs b/rust/render/tests/runtime.rs
+index 0d99274d1..897f0cb85 100644
+--- a/rust/render/tests/runtime.rs
++++ b/rust/render/tests/runtime.rs
+@@ -2063,6 +2063,38 @@ fn compiled(source: &str) -> Vec<u8> {
+     ).unwrap().document.encoded().unwrap()
+ }
+ 
++#[test]
++fn a_page_with_matched_views_asks_for_the_pictures_of_a_view_that_enters_unseen() {
++    use loom_runtime::{page::{Page, Surface}, session::{Event, Input}};
++    for (matched, expected) in [(".matchedGeometry(\"mark\")", &["inside", "alone"][..]), ("", &[])] {
++        let source = format!(r##"
++state shown = false
++VStack(spacing: 0) {{
++    Rect().fill("#ff0000").frame(width: 10, height: 10){matched}
++    if shown {{
++        ZStack {{ Media("inside").frame(width: 10, height: 10) }}.transition("fade/0.4")
++        Media("alone").frame(width: 10, height: 10).transition("fade/0.4")
++    }}
++}}.frame(width: 64, height: 64)
++"##);
++        let bytes = compiled(&source);
++        let mut surface = Surface { viewport: Size { width: 64., height: 64. }, ..Surface::default() };
++        let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut Room).unwrap();
++        for (now, events, expected) in [
++            (1., &[][..], &[][..]),
++            (2., &[Event::Set(SlotId(0), Input::Bool(true))], expected),
++            (2.2, &[], &["inside", "alone"]),
++        ] {
++            surface.now = now;
++            let shown = page.step(events, &[], surface, &mut Room).unwrap();
++            let places = loom_render::page_paint::PagePaint::new(shown.session).presented_media_places(shown.layout, shown.display).unwrap();
++            let names: Vec<_> = places.iter().map(|place| place.slot.source.to_string()).collect();
++            assert_eq!(names, expected, "{matched} at {now}");
++            assert!(places.iter().all(|place| (place.opacity == 0.) == (now == 2.)));
++        }
++    }
++}
++
+ #[test]
+ fn pager_follows_the_finger_of_a_host_that_scrolls_by_itself() {
+     use loom_runtime::{layout::tree::Kind, page::{Page, Scroll, Surface}};
+@@ -2590,6 +2622,43 @@ ZStack(alignment: .bottom) {
+     assert!((frame.y - 95.).abs() < 1e-6, "got {frame:?}");
+ }
+ 
++#[test]
++fn a_view_that_leaves_shrinks_around_the_center_where_it_is_shown() {
++    use loom_runtime::{page::{Page, Surface}, session::{Event, Input}};
++    for (look, center) in [
++        ("", [50., 40.]),
++        (".offset(x: 6, y: -4)", [56., 36.]),
++        (".anchor(x: 0, y: 0).scale(0.5)", [45., 35.]),
++        (".keyframes(scale: [0, 1], duration: 1)", [50., 40.]),
++        (".offset(x: 6, y: -4).keyframes(scale: [0, 1], duration: 1)", [56., 36.]),
++    ] {
++        let source = format!(r##"
++meta structuralAnimation = 0
++state shown = true
++ZStack(alignment: .topLeading) {{
++    ZStack(alignment: .topLeading) {{
++        if shown {{
++            Rect().fill("#ff0000").frame(width: 20, height: 20){look}.transition("|shrink@0.5/1/linear")
++        }}
++    }}.frame(width: 40, height: 40).margin(leading: 40, top: 30)
++}}.frame(width: 100, height: 100)
++"##);
++        let bytes = compiled(&source);
++        let mut surface = Surface { viewport: Size { width: 100., height: 100. }, now: 1., ..Surface::default() };
++        let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut Room).unwrap();
++        surface.now = 1.5;
++        page.step(&[], &[], surface, &mut Room).unwrap();
++        page.step(&[Event::Set(SlotId(0), Input::Bool(false))], &[], surface, &mut Room).unwrap();
++        surface.now = 1.75;
++        let shown = page.step(&[], &[], surface, &mut Room).unwrap();
++        let [sample] = &shown.display.drawing().unwrap().exits.samples[..] else { panic!("{look}") };
++        let frame = sample.frame;
++        assert!(sample.pose.scale < 1., "{look}");
++        assert_eq!([frame.x + frame.width / 2., frame.y + frame.height / 2.], center, "{look}");
++        assert_eq!(sample.zoom, look.contains("keyframes").then_some((1.5, center)), "{look}");
++    }
++}
++
+ #[test]
+ fn last_transitioning_element_keeps_its_follower_order_while_exiting() {
+     use loom_runtime::{
+@@ -3208,6 +3277,34 @@ HStack(spacing: 0) {
+     assert!((control.width - 400.).abs() < 1e-6, "control={control:?}");
+ }
+ 
++#[test]
++fn a_view_that_its_keyframes_still_hide_is_kept_for_its_exit_and_asks_for_no_pictures() {
++    use loom_runtime::page::{Page, Surface};
++    for (transition, kept) in [(".transition(\"|fade/1\")", true), ("", false)] {
++        let source = format!(r##"
++meta structuralAnimation = 0
++ZStack {{
++    ZStack {{
++        Rect().fill("#ff0000").frame(width: 10, height: 10)
++        Media("inside").frame(width: 10, height: 10)
++    }}.keyframes(opacity: [0, 1], duration: 1){transition}
++}}.frame(width: 64, height: 64)
++"##);
++        let bytes = compiled(&source);
++        let mut surface = Surface { viewport: Size { width: 64., height: 64. }, now: 1., ..Surface::default() };
++        let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut Room).unwrap();
++        for (now, hidden, expected) in [(1., kept, 0), (1.5, false, 1)] {
++            surface.now = now;
++            let shown = page.step(&[], &[], surface, &mut Room).unwrap();
++            let drawing = shown.display.drawing().unwrap();
++            assert_eq!(drawing.exits.unseen.len(), usize::from(hidden), "{transition} at {now}");
++            assert_eq!(drawing.exits.sources.iter().filter(|source| source.is_unseen).count(), usize::from(hidden));
++            let places = loom_render::page_paint::PagePaint::new(shown.session).presented_media_places(shown.layout, shown.display).unwrap();
++            assert_eq!(places.len(), expected, "{transition} at {now}");
++        }
++    }
++}
++
+ #[test]
+ fn exiting_child_inside_rounded_clip_stays_hosted_by_that_clip() {
+     use loom_runtime::{
+diff --git a/rust/runtime/src/display/element_transition.rs b/rust/runtime/src/display/element_transition.rs
+index 766d52455..3b79c5ef9 100644
+--- a/rust/runtime/src/display/element_transition.rs
++++ b/rust/runtime/src/display/element_transition.rs
+@@ -1,6 +1,6 @@
+ mod exit_groups;
+-pub use exit_groups::{ExitGroups, Sample as ExitSample};
+-use super::{Grid, Stage, motion::FRAME};
++pub use exit_groups::{ExitGroups, Sample as ExitSample, Source as ExitSource};
++use super::{Grid, Stage, keyframes::Channel, motion::FRAME};
+ use crate::{
+     hashing::Map,
+     identity::InstanceId,
+@@ -133,6 +133,12 @@ impl PageLayout {
+         }
+     }
+ 
++    pub(super) fn returns_while_leaving(&self, e: u32) -> bool {
++        self.layout.tree.n(e).kind != Kind::Media
++            && (self.entrances.has_style(e) || self.leaves_alone(e))
++            && self.movers.channel_track(e, Channel::Opacity).is_some()
++    }
++
+     fn entrance_silenced(&self, e: u32) -> bool {
+         let mut at = self.layout.tree.n(e).parent;
+         while at != NIL {
+diff --git a/rust/runtime/src/display/element_transition/exit_groups.rs b/rust/runtime/src/display/element_transition/exit_groups.rs
+index 6c14003ff..7d7350ef9 100644
+--- a/rust/runtime/src/display/element_transition/exit_groups.rs
++++ b/rust/runtime/src/display/element_transition/exit_groups.rs
+@@ -40,6 +40,7 @@ struct Place {
+ 
+ pub struct Source {
+     pub scope: usize,
++    pub is_unseen: bool,
+     scale: Option<ExitScale>,
+     geometry: Option<Box<ExitPlacement>>,
+     host: Host,
+@@ -165,6 +166,7 @@ struct OrderedExit {
+ 
+ #[derive(Default)]
+ pub struct ExitGroups {
++    pub unseen: Vec<usize>,
+     pub sources: Vec<Source>,
+     pub samples: Vec<Sample>,
+     pub skipped: Vec<(u64, u32)>,
+@@ -207,10 +209,11 @@ impl PageLayout {
+             return None;
+         }
+         let track = self.movers.channel_track(element, Channel::Scale)?;
+-        let frame = self.layout.tree.n(element).frame;
++        let node = self.layout.tree.n(element);
++        let (frame, [x, y]) = (node.frame, self.content_origin(node.parent, true));
+         let center = [
+-            t.tx + t.a * (frame.x + frame.width / 2.),
+-            t.ty + t.d * (frame.y + frame.height / 2.),
++            t.tx + t.a * (x + frame.x + frame.width / 2.),
++            t.ty + t.d * (y + frame.y + frame.height / 2.),
+         ];
+         ExitScale::capture(track, time, center)
+     }
+@@ -374,6 +377,16 @@ impl PageLayout {
+         origin
+     }
+ 
++    fn turned_frame(&self, element: u32, frame: Frame) -> Frame {
++        let turn = self.movers.shown(element).map_or_else(|| self.turn(element), |shown| shown.turn);
++        if turn == Turn::STILL || self.matching.arriving_frame(element).is_some() {
++            return frame;
++        }
++        let center = Frame { x: frame.x + frame.width / 2., y: frame.y + frame.height / 2., width: 0., height: 0. };
++        let placed = self.turned(element, turn, frame).bounds(center);
++        Frame { x: frame.x + placed.x - center.x, y: frame.y + placed.y - center.y, ..frame }
++    }
++
+     fn shown_frame(&self, element: u32) -> Frame {
+         let tree = &self.layout.tree;
+         let own = tree.n(element).frame;
+@@ -613,10 +626,15 @@ impl ExitGroups {
+                     open.clear();
+                     continue;
+                 }
+-                let fade = commands
+-                    .get(start..at)
+-                    .and_then(|steps| page.exit_fade(steps, now))
+-                    .map(|fade| (start..at, fade));
++                let is_unseen = self.unseen.binary_search(&start).is_ok();
++                let fade = if is_unseen {
++                    page.movers.channel_track(command.element, Channel::Opacity).map(ExitOpacity::unseen)
++                } else {
++                    commands.get(start..at).and_then(|steps| page.exit_fade(steps, now))
++                };
++                let fade = fade.map(|fade| (start..at, fade));
++                let hidden = is_unseen.then_some(command.element);
++                let command = commands.get(start + usize::from(is_unseen)).unwrap_or(command);
+                 let kept = open.iter().zip(chain.iter().rev()).take_while(|((element, _), owner)| element == *owner).count();
+                 open.truncate(kept);
+                 for (_, source) in &open {
+@@ -631,6 +649,7 @@ impl ExitGroups {
+                 for &element in chain.iter().rev().skip(kept) {
+                     let index = self.source(page, element, commands, (first, host), start..at, now);
+                     if let Some(source) = index.and_then(|index| self.sources.get_mut(index)) {
++                        source.is_unseen = hidden == Some(element);
+                         source.fades.extend(fade.clone());
+                         if let Some(matched) = page.matched_owner(command.element, source.element) {
+                             record_matched(&mut source.matched, start..at, matched);
+@@ -693,6 +712,7 @@ impl ExitGroups {
+             scale: page.exit_scale(steps.first()?, element, now),
+             geometry: page.exit_geometry(element, frame, steps, &departure),
+             scope,
++            is_unseen: false,
+             host,
+             parent,
+             parent_origin,
+@@ -702,7 +722,7 @@ impl ExitGroups {
+             start: range.start,
+             end: range.end,
+             element,
+-            frame,
++            frame: page.turned_frame(element, frame),
+             row: page.row_around(element),
+             departure,
+         });
+diff --git a/rust/runtime/src/display/keyframes.rs b/rust/runtime/src/display/keyframes.rs
+index e64c7a6f4..baffa47e9 100644
+--- a/rust/runtime/src/display/keyframes.rs
++++ b/rust/runtime/src/display/keyframes.rs
+@@ -570,6 +570,10 @@ impl ExitOpacity {
+         (initial > 0.001).then_some(Self { track, initial })
+     }
+ 
++    pub(super) fn unseen(track: Playing) -> Self {
++        Self { track, initial: 1. }
++    }
++
+     fn value(track: &Playing, time: f64) -> Option<f64> {
+         Some(
+             track
+diff --git a/rust/runtime/src/display/mod.rs b/rust/runtime/src/display/mod.rs
+index 075c2ed27..69069864a 100644
+--- a/rust/runtime/src/display/mod.rs
++++ b/rust/runtime/src/display/mod.rs
+@@ -47,7 +47,7 @@ pub use flight::FlightGroup;
+ mod effects;
+ mod element_transition;
+ pub(crate) use element_transition::Entrances;
+-pub use element_transition::{Departure, ExitGroups, ExitSample};
++pub use element_transition::{Departure, ExitGroups, ExitSample, ExitSource};
+ pub use keyframes::ExitOpacity;
+ mod keyframes;
+ mod letters;
+diff --git a/rust/runtime/src/display/scene.rs b/rust/runtime/src/display/scene.rs
+index 80f9c8001..b632861f8 100644
+--- a/rust/runtime/src/display/scene.rs
++++ b/rust/runtime/src/display/scene.rs
+@@ -127,6 +127,7 @@ pub struct Scene {
+     pub exits: super::ExitGroups,
+     pub(super) swaps: super::Swaps,
+     pub commands: Vec<Command>,
++    pub entering_media: Vec<Command>,
+     pub masks: Vec<MaskOperand>,
+     pub mask_bands: Vec<(u32, super::MaskBand)>,
+     moving_masks: Vec<u32>,
+@@ -274,6 +275,11 @@ impl Scene {
+             .map_or([0.; 2], |index| self.turn_origins[index].1)
+     }
+ 
++    fn cut(&mut self, at: usize) {
++        self.commands.truncate(at);
++        self.exits.unseen.truncate(self.exits.unseen.partition_point(|&start| start < at));
++    }
++
+     fn clear(&mut self) {
+         self.timer_wall = None;
+         self.swaps.clear();
+@@ -281,6 +287,8 @@ impl Scene {
+         self.game.clear();
+         self.turn_origins.clear();
+         self.commands.clear();
++        self.entering_media.clear();
++        self.exits.unseen.clear();
+         self.scrubbers.clear();
+         self.icons.clear();
+         self.specks.clear();
+@@ -529,7 +537,7 @@ impl Pen<'_> {
+                 && !matches!(self.into.commands[at as usize], Command { step: Step::Group { effect: Effect::Clip(_), .. }, element, .. }
+                     if self.into.exits.leaves_from(element))
+             {
+-                self.into.commands.truncate(at as usize);
++                self.into.cut(at as usize);
+             }
+         }
+     }
+@@ -1328,7 +1336,14 @@ impl Traversal<'_> {
+         self.compose_effects(e, scope, grid, into);
+     }
+ 
+-    fn move_inside(&mut self, e: u32, scope: &Scope, depth: usize, wake: &mut Option<f64>) {
++    fn await_media(&self, e: u32, kind: Kind, frame: Frame, clip: Frame, into: &mut Scene) {
++        if kind == Kind::Media && self.matching.matches_views && touches_margin(frame, clip, CULL_MARGIN) {
++            let step = Step::Control { kind, frame };
++            into.entering_media.push(Command { element: e, instance: self.instance_of(e), step });
++        }
++    }
++
++    fn move_inside(&mut self, e: u32, scope: &Scope, depth: usize, into: &mut Scene) {
+         if depth >= MAX_DEPTH || empty(scope.clip) {
+             return;
+         }
+@@ -1349,7 +1364,7 @@ impl Traversal<'_> {
+             let mut inner = Scope { chosen, ..*scope };
+             if !kind.transparent() {
+                 let layer = self.layer(child, own);
+-                let shown = self.moved(child, kind, layer, scope, wake);
++                let shown = self.moved(child, kind, layer, scope, &mut into.wake);
+                 let entry = self.entrances.pose(child);
+                 let opacity = shown.map_or(self.paints[child as usize].opacity, |s| s.opacity)
+                     * entry.map_or(1., |pose| pose.opacity);
+@@ -1363,6 +1378,7 @@ impl Traversal<'_> {
+                 let [x, y] = scope.origin;
+                 let local = shown.map_or(layer, |s| s.frame);
+                 let frame = Frame { x: x + local.x, y: y + local.y, ..local };
++                self.await_media(child, kind, frame, scope.clip, into);
+                 if self.clips_children_with(child, kind, effects) {
+                     let blur = shown.and_then(|s| s.blur).unwrap_or_else(|| effects.map_or(0., |fx| fx.blur));
+                     let blur = entry.map_or(blur, |pose| pose.blur(blur, self.limits.blur));
+@@ -1375,7 +1391,7 @@ impl Traversal<'_> {
+                 inner.origin = [frame.x + own.x - layer.x - offset.x, frame.y + own.y - layer.y - offset.y];
+                 inner.pinned = &[];
+             }
+-            self.move_inside(child, &inner, depth + 1, wake);
++            self.move_inside(child, &inner, depth + 1, into);
+         }
+     }
+ 
+@@ -1609,15 +1625,23 @@ impl Traversal<'_> {
+         }
+         let effects = owned_effects.as_deref().or_else(|| self.effects.get(&e).map(Arc::as_ref));
+         let leaf = leaf || effects.is_some_and(|fx| fx.bends_below);
++        let is_matchable = entrance.is_some() && self.matching.matches_views;
++        let returns = unseen && !is_matchable && scope.stage.is_some() && self.returns_while_leaving(e);
++        if returns {
++            paint.opacity = entrance.map_or(1., |p| p.opacity);
++        }
+         if !transparent && (paint.opacity <= UNSEEN || side == Some(None) || effects.is_some_and(|fx| fx.one_sided)) {
+-            if !leaf && !unseen && entrance.is_some()
+-                && (self.movers.lending || kind != Kind::Scene3D && self.matching.matches_views && side != Some(None)
+-                    && !effects.is_some_and(|fx| fx.one_sided))
+-            {
++            let enters = !unseen && entrance.is_some();
++            let is_awaited = kind != Kind::Scene3D && self.matching.matches_views && !effects.is_some_and(|fx| fx.one_sided);
++            if enters && is_awaited {
++                self.await_media(e, kind, frame, clip, into);
++            }
++            if !leaf && enters && (self.movers.lending || is_awaited) {
+                 let clip = if self.clips_children_with(e, kind, effects) { self.seen_through(e, clip, frame) } else { clip };
+                 let offset = self.layout.tree.offset(e);
+-                let inner = Scope { cube: None, clip, pinned: &[], origin: [content.x - offset.x, content.y - offset.y], ..*scope };
+-                self.move_inside(e, &inner, into.depth + 1, &mut into.wake);
++                let origin = [content.x - offset.x, content.y - offset.y];
++                let inner = Scope { cube: None, clip, pinned: &[], origin, ..*scope };
++                self.move_inside(e, &inner, into.depth + 1, into);
+             }
+             return;
+         }
+@@ -1637,6 +1661,10 @@ impl Traversal<'_> {
+         }
+         let above = into.open.len();
+         let mut pen = Pen { element: e, instance: self.instance_of(e), into };
++        if returns {
++            pen.into.exits.unseen.push(pen.into.commands.len());
++            pen.open(Effect::Opacity(0.));
++        }
+         let swap = self.open_swap(e, scope, frame, &mut pen);
+         let row_flight = if transforms && !self.row_flights.is_empty() {
+             self.row_flight(e)
+@@ -2077,7 +2105,7 @@ impl Traversal<'_> {
+         }
+         if pen.into.commands.len() == first { pen.into.turn_origins.truncate(first_turn); }
+         if is_flat {
+-            pen.into.commands.truncate(first);
++            pen.into.cut(first);
+             pen.into.glass_groups.truncate(first_group);
+             pen.into.glass.truncate(first_glass);
+             pen.into.turn_origins.truncate(first_turn);
