@@ -1,0 +1,21 @@
+test "a text that leaves before it was seen goes on appearing while it shrinks" {
+    handle("turn", args: ["C"])
+    advance(16)
+    advance(50)
+    advance(50)
+    advance(50)
+    advance(100)
+}
+
+test "a text and its background leave in the middle of their way in" {
+    advance(100)
+    handle("both", args: ["C", "#ff6030"])
+    advance(16)
+    advance(50)
+    handle("turn", args: ["D"])
+    advance(50)
+    handle("ink", args: ["#30ff60"])
+    advance(50)
+    advance(100)
+    advance(200)
+}

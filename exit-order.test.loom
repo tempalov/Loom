@@ -1,0 +1,35 @@
+test "the front view leaves first, then the one behind it" {
+    advance(100)
+    handle("hide", args: ["front"])
+    advance(16)
+    advance(100)
+    handle("hide", args: ["back"])
+    advance(16)
+    advance(100)
+    advance(100)
+    advance(500)
+}
+
+test "three views leave from the front to the back" {
+    advance(100)
+    handle("hide", args: ["side"])
+    advance(100)
+    handle("hide", args: ["front"])
+    advance(100)
+    handle("hide", args: ["back"])
+    advance(100)
+    advance(100)
+    advance(500)
+}
+
+test "three views leave from the back to the front" {
+    advance(100)
+    handle("hide", args: ["back"])
+    advance(100)
+    handle("hide", args: ["front"])
+    advance(100)
+    handle("hide", args: ["side"])
+    advance(100)
+    advance(100)
+    advance(500)
+}

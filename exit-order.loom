@@ -1,0 +1,31 @@
+state back = true
+state front = true
+state side = true
+on hide(name) {
+    if name == "back" { back = false }
+    if name == "front" { front = false }
+    if name == "side" { side = false }
+}
+on reset() {
+    back = true
+    front = true
+    side = true
+}
+ZStack(alignment: .topLeading) {
+    ZStack(alignment: .topLeading) {
+        if back {
+            Rect().background("#3060ff").frame(width: 160, height: 160).transition("|fade/0.6/linear")
+        }
+        ZStack(alignment: .topLeading) {
+            if front {
+                Rect().background("#ff6030").frame(width: 80, height: 80).offset(x: 20, y: 20).transition("|fade/0.6/linear")
+            }
+        }.frame(width: 160, height: 160)
+        ZStack(alignment: .topLeading) {
+            if side {
+                Rect().background("#30ff60").frame(width: 80, height: 80).offset(x: 60, y: 60).transition("|fade/0.6/linear")
+            }
+            Rect().background("#ffffff").frame(width: 160, height: 4).offset(y: 78)
+        }.frame(width: 160, height: 160)
+    }.frame(width: 160, height: 160).margin(leading: 20, top: 20)
+}.fillWidth().fillHeight().background("#202020")
