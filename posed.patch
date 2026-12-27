@@ -1,13 +1,13 @@
 diff --git a/rust/render/exit_groups.rs b/rust/render/exit_groups.rs
-index 8d88a106a..e2d6bb497 100644
+index 93a899ed5..abb1178d7 100644
 --- a/rust/render/exit_groups.rs
 +++ b/rust/render/exit_groups.rs
 @@ -4,7 +4,7 @@ use super::super::{
  use super::{
      Batch, Error, Frame, Input, Item, RuntimeFrame, Scene, Shape, runtime_batch, soft, stage,
  };
--use loom_render::drawing;
-+use loom_render::{drawing, geometry::Affine, turns::even};
+-use loom_render::{drawing, motion::element_transition::Pose};
++use loom_render::{drawing, geometry::Affine, motion::element_transition::Pose, turns::even};
  use std::{ops::Range, rc::Rc};
  
  pub(super) struct Lens {
@@ -19,7 +19,7 @@ index 8d88a106a..e2d6bb497 100644
      wholes: Vec<Whole>,
      waves: Vec<(usize, Wave)>,
      arrivals: Vec<(usize, Rc<Arrival>)>,
-@@ -301,6 +302,9 @@ pub(super) fn walk(
+@@ -302,6 +303,9 @@ pub(super) fn walk(
          }
      }
      batch.keeps_wholes = keeps_wholes;
@@ -29,16 +29,7 @@ index 8d88a106a..e2d6bb497 100644
      let boundary = |cut: usize| cuts.binary_search(&cut).ok().and_then(|at| boundaries.get(at)).ok_or(Error::Group);
      let items = |range: &Range<usize>| Ok::<_, Error>(boundary(range.start)?.end..boundary(range.end)?.start);
      for source in sources() {
-@@ -348,7 +352,7 @@ pub(super) fn walk(
-             .collect();
-         let slides = if source.slides.is_empty() { Vec::new() } else { slides(batch, 0, scene, source, start..end) };
-         batch.sources.push(Source {
--            wholes, waves, scroll_snap: batch.scroll_snap, lenses, joined, alpha, id: source.id, stops, items: start..end,
-+            wholes, waves, space: batch.exit_space, scroll_snap: batch.scroll_snap, lenses, joined, alpha, id: source.id, stops, items: start..end,
-             arrivals, drops, shadow_alphas, scales, fades, colors, matched, slides, saved: None,
-         });
-     }
-@@ -386,6 +390,7 @@ fn hold_unseen(
+@@ -369,6 +373,7 @@ fn hold_unseen(
          shadow_alphas: batch.exit_shadows.split_off(&start).into_iter().map(|(at, alpha)| (at - start, alpha)).collect(),
          lenses: batch.lenses.split_off(lenses),
          joined: batch.joined.split_off(joined).into_iter().map(|(_, lens)| lens).collect(),
@@ -46,33 +37,40 @@ index 8d88a106a..e2d6bb497 100644
          alpha,
          id: source.id,
          stops: batch.stops.split_off(stops).into_iter().map(|(_, area, reach)| (area, reach)).collect(),
-@@ -575,19 +580,15 @@ impl Groups {
+@@ -438,6 +443,7 @@ fn captured(batch: &Batch<'_>, id: u64, items: Range<usize>, [base, first_whole]
+             .cloned()
+             .collect(),
+         waves: batch.waves.iter().filter(is_drawn).copied().collect(),
++        space: batch.exit_space,
+         scroll_snap: batch.scroll_snap,
+         lenses: batch.lenses[base..].iter().filter(|(at, _)| (start..end).contains(at)).cloned().collect(),
+         joined,
+@@ -652,18 +658,15 @@ impl Groups {
              .filter(|s| s.sinks == sinks && s.before == before && belongs(s))
          {
-             let pose = sample.pose;
+             let posed = |source: &Source| source.entered.map_or(sample.pose, |drawn| sample.pose.since(drawn));
 +            let space = batch.exit_space;
              if let Some(bending) = &mut batch.bending {
                  let rect = sample.frame;
--                let x = pose.offset.x + (1. - pose.scale) * (rect.x + rect.width * 0.5);
--                let y = pose.offset.y + (1. - pose.scale) * (rect.y + rect.height * 0.5);
--                let place = |area: Frame| Frame {
--                    x: area.x * pose.scale + x,
--                    y: area.y * pose.scale + y,
+-                let place = |area: Frame, pose: Pose| Frame {
+-                    x: area.x * pose.scale + pose.offset.x + (1. - pose.scale) * (rect.x + rect.width * 0.5),
+-                    y: area.y * pose.scale + pose.offset.y + (1. - pose.scale) * (rect.y + rect.height * 0.5),
 -                    width: area.width * pose.scale,
 -                    height: area.height * pose.scale,
 -                };
-+                let place = |from: Affine| placed(from, pose, [rect.x + rect.width * 0.5, rect.y + rect.height * 0.5], space);
++                let place = |from: Affine, pose: Pose| placed(from, pose, [rect.x + rect.width * 0.5, rect.y + rect.height * 0.5], space);
                  let sources = || self.previous.iter().map(|(source, _)| source).filter(|source| source.id == sample.id);
--                if pose.blur_radius > 0. && bending.stop(place(rect), 3. * pose.blur_radius)
--                    || sources().flat_map(|source| &source.stops).any(|&(area, reach)| bending.stop(place(area), reach * pose.scale))
-+                let own = place(Affine::IDENTITY);
-+                if pose.blur_radius > 0. && bending.stop(own.bounds(rect), 3. * pose.blur_radius * space.magnitude())
-+                    || sources().flat_map(|source| source.stops.iter().map(|&(area, reach)| (place(source.space), area, reach)))
+-                if sample.pose.blur_radius > 0. && bending.stop(place(rect, sample.pose), 3. * sample.pose.blur_radius)
+-                    || sources().flat_map(|source| source.stops.iter().map(|stop| (posed(source), stop)))
+-                        .any(|(pose, &(area, reach))| bending.stop(place(area, pose), reach * pose.scale))
++                let blur = sample.pose.blur_radius;
++                if blur > 0. && bending.stop(place(Affine::IDENTITY, sample.pose).bounds(rect), 3. * blur * space.magnitude())
++                    || sources().flat_map(|source| source.stops.iter().map(|&(area, reach)| (place(source.space, posed(source)), area, reach)))
 +                        .any(|(place, area, reach)| bending.stop(place.bounds(area), reach * place.magnitude()))
                  {
                      return Ok(());
                  }
-@@ -610,7 +611,9 @@ impl Groups {
+@@ -687,7 +690,9 @@ impl Groups {
                  for (_, child) in &source.arrivals {
                      batch.spend(child.record.items.len())?;
                  }
@@ -82,7 +80,7 @@ index 8d88a106a..e2d6bb497 100644
                      && source.matched.is_empty()
                      && source.fades.is_empty()
                      && source.colors.is_empty()
-@@ -624,29 +627,33 @@ impl Groups {
+@@ -701,29 +706,33 @@ impl Groups {
                  let [dx, dy] = geometry.map_or([dx, dy], |sample| {
                      [dx * sample.delta.a, dy * sample.delta.d]
                  });
@@ -126,7 +124,7 @@ index 8d88a106a..e2d6bb497 100644
                          Shape::Quad(bounds, ..) => whole(index).is_some() || !reaches(Frame {
                              x: f32::from(bounds.origin.x).into(),
                              y: f32::from(bounds.origin.y).into(),
-@@ -657,23 +664,28 @@ impl Groups {
+@@ -734,23 +743,28 @@ impl Groups {
                          _ => false,
                      }))
                  };
@@ -160,8 +158,8 @@ index 8d88a106a..e2d6bb497 100644
 +                    && is_even
                      && !reaches_corner
                      && source.items.clone().zip(items).all(|(index, i)| match i.shape {
-                     Shape::Quad(..) | Shape::Text(..) | Shape::Image(_) => true,
-@@ -689,7 +701,7 @@ impl Groups {
+                     Shape::Quad(..) | Shape::Text(..) | Shape::Image(_) | Shape::Path(..) => true,
+@@ -766,7 +780,7 @@ impl Groups {
                          && items.iter().all(|i| {
                              matches!(i.shape, Shape::Quad(..) | Shape::Text(..) | Shape::Image(_))
                          })
@@ -170,7 +168,7 @@ index 8d88a106a..e2d6bb497 100644
                  let moved: Vec<_> = source.waves.iter().filter_map(|(at, wave)| {
                      let now = scene.waves_leaving.iter().find(|now| now.id == wave.id)?;
                      let path = now.paths.get(wave.layer)?;
-@@ -697,7 +709,7 @@ impl Groups {
+@@ -774,7 +788,7 @@ impl Groups {
                  }).collect();
                  let cuts_anew = scales && is_plain && batch.depth != 0;
                  let mut replay = |opacity: f64| {
@@ -179,7 +177,7 @@ index 8d88a106a..e2d6bb497 100644
                      for lens in &source.joined {
                          let bytes = lens.program_at(opacity, scale, by).ok_or(Error::Effect)?;
                          crate::desktop::glass::loom_glass(bytes.as_slice().into());
-@@ -743,7 +755,7 @@ impl Groups {
+@@ -820,7 +834,7 @@ impl Groups {
                              let slid = slides
                                  .peek()
                                  .filter(|(span, _)| geometry.is_none() && span.contains(&index))
@@ -188,7 +186,7 @@ index 8d88a106a..e2d6bb497 100644
                              let masks_only = masks.iter().any(|part| part.contains(&local));
                              if cuts_anew && !masks_only && let Some(whole) = whole(index) {
                                  if index == whole.items.start {
-@@ -780,10 +792,10 @@ impl Groups {
+@@ -857,10 +871,10 @@ impl Groups {
                              if let Some((span, track)) = child_scales.peek()
                                  && span.contains(&index)
                                  && matches!(shape, Shape::Quad(..))
@@ -201,7 +199,7 @@ index 8d88a106a..e2d6bb497 100644
                              }
                              if let Some(slid) = slid {
                                  slide(&mut shape, slid);
-@@ -794,8 +806,8 @@ impl Groups {
+@@ -871,8 +885,8 @@ impl Groups {
                              if let Some(geometry) = geometry
                                  && let Shape::Image(image) = &mut shape
                              {
@@ -212,7 +210,7 @@ index 8d88a106a..e2d6bb497 100644
                              }
                              if let Shape::Glass(ref mut glass) = shape {
                                  let factor = opacity * fade;
-@@ -816,12 +828,12 @@ impl Groups {
+@@ -893,12 +907,12 @@ impl Groups {
                              }
                              let mut clip = item.clip;
                              if let Some(seen) = &seen && scales {
@@ -228,7 +226,7 @@ index 8d88a106a..e2d6bb497 100644
                              } else if let Some(seen) = &seen {
                                  clip = if geometry.is_some() { *seen } else { clip.intersect(seen) };
                              }
-@@ -847,6 +859,7 @@ impl Groups {
+@@ -927,6 +941,7 @@ impl Groups {
                      }
                      Ok(())
                  };
@@ -236,7 +234,7 @@ index 8d88a106a..e2d6bb497 100644
                  if !transformed && !frosted && opacity != 1. && super::layer::loom_fade_begin() {
                      replay(1.)?;
                      if !super::layer::loom_fade_end(opacity as f32) {
-@@ -858,7 +871,6 @@ impl Groups {
+@@ -938,7 +953,6 @@ impl Groups {
                      }
                      replay(if transformed { boost } else { boost * opacity })?;
                  }
@@ -244,7 +242,7 @@ index 8d88a106a..e2d6bb497 100644
                  if transformed {
                      if batch.depth != 0 {
                          let scale = stage(|s| f64::from(s.scale));
-@@ -869,9 +881,13 @@ impl Groups {
+@@ -949,9 +963,13 @@ impl Groups {
                              soft::loom_turn_clip(x, y, w, h, a, b, c, d);
                          }
                      }
@@ -260,11 +258,11 @@ index 8d88a106a..e2d6bb497 100644
                      return Err(Error::Effect);
                  }
              }
-@@ -880,6 +896,90 @@ impl Groups {
+@@ -960,6 +978,90 @@ impl Groups {
      }
  }
  
-+fn placed(from: Affine, pose: loom_render::motion::element_transition::Pose, [x, y]: [f64; 2], to: Affine) -> Affine {
++fn placed(from: Affine, pose: Pose, [x, y]: [f64; 2], to: Affine) -> Affine {
 +    let inner = Affine { a: 1. / from.a, d: 1. / from.a, tx: -from.tx / from.a, ty: -from.ty / from.a, ..Affine::IDENTITY };
 +    let pose = Affine {
 +        a: pose.scale,
@@ -351,7 +349,7 @@ index 8d88a106a..e2d6bb497 100644
  fn shadowed_image(batch: &Batch<'_>, items: &[Item], sample: &drawing::ExitSample, opacity: f64) -> bool {
      let [item] = items else { return false };
      let Shape::Image(image) = &item.shape else { return false };
-@@ -958,9 +1058,17 @@ fn mask_parts(items: &[Item]) -> Vec<Range<usize>> {
+@@ -1038,9 +1140,17 @@ fn mask_parts(items: &[Item]) -> Vec<Range<usize>> {
  }
  
  impl Slide {
@@ -371,7 +369,7 @@ index 8d88a106a..e2d6bb497 100644
      }
  }
  
-@@ -1357,6 +1465,7 @@ mod tests {
+@@ -1438,6 +1548,7 @@ mod tests {
          let mut sources = vec![Source {
              wholes: Vec::new(),
              waves: vec![(1, Wave { id: 5, layer: 0, offset: [0.; 2], t, key: 9 })],
@@ -379,7 +377,7 @@ index 8d88a106a..e2d6bb497 100644
              scroll_snap: [0.; 2],
              lenses: Vec::new(),
              joined: Vec::new(),
-@@ -1390,6 +1499,7 @@ mod tests {
+@@ -1472,6 +1583,7 @@ mod tests {
              wholes: Vec::new(),
              waves: Vec::new(),
              colors: Vec::new(),
@@ -387,7 +385,7 @@ index 8d88a106a..e2d6bb497 100644
              scroll_snap: [0.; 2],
              lenses: Vec::new(),
              arrivals: Vec::new(),
-@@ -1625,6 +1735,7 @@ mod tests {
+@@ -1708,6 +1820,7 @@ mod tests {
              drops: [(0, Frost { own, look, blur, edge: 0. })].into(),
              wholes: Vec::new(),
              waves: Vec::new(),
@@ -395,7 +393,7 @@ index 8d88a106a..e2d6bb497 100644
              scroll_snap: [0.; 2],
              lenses: Vec::new(),
              joined: Vec::new(),
-@@ -1817,6 +1928,7 @@ mod tests {
+@@ -1901,6 +2014,7 @@ mod tests {
          let mut source = Source {
              wholes: Vec::new(),
              waves: Vec::new(),
@@ -404,10 +402,10 @@ index 8d88a106a..e2d6bb497 100644
              lenses: Vec::new(),
              joined: Vec::new(),
 diff --git a/rust/render/gpui.rs b/rust/render/gpui.rs
-index 0e316d417..a0c503a1a 100644
+index a0251402d..2b1bbab56 100644
 --- a/rust/render/gpui.rs
 +++ b/rust/render/gpui.rs
-@@ -329,6 +329,7 @@ struct Batch<'a> {
+@@ -330,6 +330,7 @@ struct Batch<'a> {
      remaining: usize,
      hosted_depth: usize,
      scroll_snap: [f64; 2],
@@ -415,7 +413,7 @@ index 0e316d417..a0c503a1a 100644
      labels: Vec<resources::ShapedText>,
      clips: [RoundedRect; MAX_GROUP_DEPTH],
      depth: usize,
-@@ -369,6 +370,7 @@ impl<'a> Batch<'a> {
+@@ -370,6 +371,7 @@ impl<'a> Batch<'a> {
              remaining: MAX_COMMANDS * 2,
              hosted_depth: 0,
              scroll_snap: [0.; 2],
@@ -424,10 +422,10 @@ index 0e316d417..a0c503a1a 100644
              clips: [RoundedRect::default(); MAX_GROUP_DEPTH],
              depth: 0,
 diff --git a/rust/render/page_tests.rs b/rust/render/page_tests.rs
-index df779dacc..6ecc0e2b0 100644
+index 8fc4b2f9c..864c6302e 100644
 --- a/rust/render/page_tests.rs
 +++ b/rust/render/page_tests.rs
-@@ -968,6 +968,56 @@ fn a_view_leaves_inside_a_see_through_or_blurred_container() {
+@@ -1171,6 +1171,56 @@ fn a_view_leaves_inside_a_see_through_or_blurred_container() {
      }
  }
  
@@ -505,10 +503,10 @@ index 1ea4aed61..f83c6946e 100644
  fn a_view_that_leaves_before_its_keyframes_showed_it_goes_on_growing_too() {
      let page = "4c4f4f4d060009000573686f776e0723666630303030086475726174696f6e076f706163697479057363616c650e7c666164652f312f6c696e6561720a746f704c656164696e67137374727563747572616c416e696d6174696f6e020303040501080001010200010101000004110005110005020a00033c0b00033c4800080003020602030003020602049a9999999999c93f0302330005060013000001000f00012601000101020003020005070a0003500b00035001020300000801030000";
 diff --git a/rust/render/scene_batch.rs b/rust/render/scene_batch.rs
-index 791154bd5..2c0d02c2d 100644
+index 0eda404ff..444f72ee0 100644
 --- a/rust/render/scene_batch.rs
 +++ b/rust/render/scene_batch.rs
-@@ -1096,10 +1096,13 @@ impl Painter<'_> {
+@@ -1122,10 +1122,13 @@ impl Painter<'_> {
          let t = canvas.t;
          let turns = !even(t)
              && (look.mix.is_none() || !t.straight())
@@ -524,7 +522,7 @@ index 791154bd5..2c0d02c2d 100644
              };
              if turned(look.origin, None, batch, canvas, &mut body)? {
                  return Ok(());
-@@ -1128,13 +1131,24 @@ impl Painter<'_> {
+@@ -1154,13 +1157,24 @@ impl Painter<'_> {
          self.dressed(batch, range, canvas)
      }
  
@@ -553,10 +551,10 @@ index 791154bd5..2c0d02c2d 100644
  
      fn projected(
 diff --git a/rust/render/tests/runtime.rs b/rust/render/tests/runtime.rs
-index f678609bf..b985715e3 100644
+index 5675b69dd..8586532c8 100644
 --- a/rust/render/tests/runtime.rs
 +++ b/rust/render/tests/runtime.rs
-@@ -3000,6 +3000,8 @@ fn a_growing_view_keeps_its_center_inside_moved_stacks_when_it_or_its_parent_lea
+@@ -3244,6 +3244,8 @@ fn a_growing_view_keeps_its_center_inside_moved_stacks_when_it_or_its_parent_lea
          ("", "", [50., 40.]),
          (".offset(x: 6, y: -4)", "", [56., 36.]),
          (".offset(x: 6, y: -4)", ".offset(x: 8, y: 8)", [64., 44.]),
@@ -566,10 +564,10 @@ index f678609bf..b985715e3 100644
          let source = format!(r##"
  meta structuralAnimation = 0
 diff --git a/rust/runtime/src/display/element_transition/exit_groups.rs b/rust/runtime/src/display/element_transition/exit_groups.rs
-index a1b90c9a7..e6d552a5f 100644
+index 07c2ab150..5e906d7ef 100644
 --- a/rust/runtime/src/display/element_transition/exit_groups.rs
 +++ b/rust/runtime/src/display/element_transition/exit_groups.rs
-@@ -158,7 +158,7 @@ pub struct Sample {
+@@ -159,7 +159,7 @@ pub struct Sample {
  impl Sample {
      fn painted_at(&self, commands: &[Command]) -> usize {
          let end = || commands.iter().rev().find_map(|command| match command.step {
@@ -578,7 +576,7 @@ index a1b90c9a7..e6d552a5f 100644
                  if Some(command.element) == self.host => Some(end as usize),
              _ => None,
          });
-@@ -230,6 +230,7 @@ pub struct ExitGroups {
+@@ -231,6 +231,7 @@ pub struct ExitGroups {
      taken_parts: Vec<(u64, u32, Option<u32>)>,
      dressed: Vec<u32>,
      dresses: Vec<u32>,
@@ -586,7 +584,7 @@ index a1b90c9a7..e6d552a5f 100644
      screen: Option<(InstanceId, Size, Grid)>,
      pub time: f64,
      known: [usize; 2],
-@@ -248,7 +249,14 @@ impl PageLayout {
+@@ -249,7 +250,14 @@ impl PageLayout {
          !self.entrances.styles.is_empty() || self.structural_animation > 0. || self.animates
      }
  
@@ -602,7 +600,7 @@ index a1b90c9a7..e6d552a5f 100644
          if self.movers.motions.is_empty() {
              return None;
          }
-@@ -283,10 +291,18 @@ impl PageLayout {
+@@ -284,10 +292,18 @@ impl PageLayout {
              let (frame, [x, y]) = (node.frame, self.content_origin(node.parent, false));
              [x + frame.x + frame.width / 2., y + frame.y + frame.height / 2.]
          };
@@ -625,7 +623,7 @@ index a1b90c9a7..e6d552a5f 100644
          ExitScale::capture(track, time, [center.tx, center.ty])
      }
  
-@@ -566,6 +582,7 @@ impl ExitGroups {
+@@ -597,6 +613,7 @@ impl ExitGroups {
          self.orders.clear();
          self.dressed.clear();
          self.dresses.clear();
@@ -633,7 +631,7 @@ index a1b90c9a7..e6d552a5f 100644
          self.sources.clear();
          self.slides = Default::default();
          self.places = Vec::new();
-@@ -581,6 +598,11 @@ impl ExitGroups {
+@@ -612,6 +629,11 @@ impl ExitGroups {
          self.dresses.binary_search(&element).is_ok()
      }
  
@@ -645,7 +643,7 @@ index a1b90c9a7..e6d552a5f 100644
      pub fn is_open(&self, element: u32) -> bool {
          (!self.sources.is_empty() || !self.samples.is_empty()) && self.dressed.binary_search(&element).is_ok()
      }
-@@ -602,6 +624,7 @@ impl ExitGroups {
+@@ -633,6 +655,7 @@ impl ExitGroups {
          grid: Grid,
          commands: &[Command],
          waves: &[(u32, u64)],
@@ -653,7 +651,7 @@ index a1b90c9a7..e6d552a5f 100644
          wake: &mut Option<f64>,
      ) {
          self.samples.clear();
-@@ -609,6 +632,7 @@ impl ExitGroups {
+@@ -640,6 +663,7 @@ impl ExitGroups {
          self.waves.clear();
          self.orders.clear();
          self.dressed.clear();
@@ -661,7 +659,7 @@ index a1b90c9a7..e6d552a5f 100644
          let Some(stage) =
              stage.filter(|s| s.time.is_finite() && !s.reduces_motion && page.root() != NIL)
          else {
-@@ -803,11 +827,16 @@ impl ExitGroups {
+@@ -834,11 +858,16 @@ impl ExitGroups {
                  };
                  let container = match command.step {
                      Step::Group { effect: Effect::Clip(_), .. } => Some((start + 1, false)),
@@ -680,7 +678,7 @@ index a1b90c9a7..e6d552a5f 100644
                      }),
                  };
                  if let Some((content, is_clear)) = container
-@@ -864,7 +893,7 @@ impl ExitGroups {
+@@ -895,7 +924,7 @@ impl ExitGroups {
                  let scaling = commands.get(shown..at).and_then(|steps| {
                      let ([fill] | [_, fill]) = steps else { return None };
                      let Step::Fill { shell, .. } = fill.step else { return None };
@@ -689,7 +687,7 @@ index a1b90c9a7..e6d552a5f 100644
                  });
                  let color = commands.get(start..at).and_then(|steps| page.exit_color(steps, now)).map(|color| (start..at, color));
                  let kept = open.iter().zip(chain.iter().rev()).take_while(|((element, _), owner)| element == *owner).count();
-@@ -916,6 +945,7 @@ impl ExitGroups {
+@@ -947,6 +976,7 @@ impl ExitGroups {
          }
          self.dressed.sort_unstable();
          self.dressed.dedup();
@@ -697,7 +695,7 @@ index a1b90c9a7..e6d552a5f 100644
          if tracks {
              self.follow(page, commands, changed);
          }
-@@ -1085,8 +1115,9 @@ impl ExitGroups {
+@@ -1116,8 +1146,9 @@ impl ExitGroups {
          } else {
              None
          };
@@ -708,7 +706,7 @@ index a1b90c9a7..e6d552a5f 100644
              motion,
              scope,
              is_unseen: false,
-@@ -1150,20 +1181,25 @@ fn dressed_around(page: &PageLayout, dressed: &[u32], inner: u32, outer: Option<
+@@ -1182,20 +1213,25 @@ fn dressed_around(page: &PageLayout, dressed: &[u32], inner: u32, outer: Option<
  
  struct Look {
      content: usize,
@@ -736,7 +734,7 @@ index a1b90c9a7..e6d552a5f 100644
              Effect::Opacity(by) => (is_dressed, is_clear) = (true, is_clear && *by == 1.),
              Effect::Blur(_) => (is_dressed, is_clear) = (true, false),
              Effect::Clip(_) if is_dressed => (is_clipped, is_clear) = (true, false),
-@@ -1171,7 +1207,7 @@ fn dressed(steps: &[Command]) -> Option<Look> {
+@@ -1203,7 +1239,7 @@ fn dressed(steps: &[Command]) -> Option<Look> {
          }
          content += 1;
      }
@@ -746,10 +744,10 @@ index a1b90c9a7..e6d552a5f 100644
  
  fn only_shifts(steps: &[Command]) -> bool {
 diff --git a/rust/runtime/src/display/scene.rs b/rust/runtime/src/display/scene.rs
-index 45b1505d6..a43afbda3 100644
+index 4e519ddd1..9cdaaa1a1 100644
 --- a/rust/runtime/src/display/scene.rs
 +++ b/rust/runtime/src/display/scene.rs
-@@ -662,7 +662,7 @@ impl Pen<'_> {
+@@ -708,7 +708,7 @@ impl Pen<'_> {
              }
              if now == at as usize + 1 {
                  if matches!(self.into.commands[at as usize],
@@ -758,7 +756,7 @@ index 45b1505d6..a43afbda3 100644
                      if self.into.exits.leaves_from(element))
                  {
                      self.into.breaks += 1;
-@@ -917,7 +917,7 @@ impl PageLayout {
+@@ -968,7 +968,7 @@ impl PageLayout {
          }
          if track_exits {
              let body = into.body();
