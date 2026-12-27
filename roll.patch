@@ -141,7 +141,7 @@ index 000000000..87256d626
 +    }
 +}
 diff --git a/rust/render/desktop_counter.rs b/rust/render/desktop_counter.rs
-index 255e2a2d3..4db40c89a 100644
+index 255e2a2d3..cab0a1e18 100644
 --- a/rust/render/desktop_counter.rs
 +++ b/rust/render/desktop_counter.rs
 @@ -30,7 +30,7 @@ struct Counter {
@@ -162,6 +162,15 @@ index 255e2a2d3..4db40c89a 100644
      let bytes = TableRange {
          start: 0,
          count: u32::try_from(text.len()).map_err(|_| Error::Limit)?,
+@@ -263,7 +263,7 @@ mod tests {
+             PageText::default()
+                 .prepare_layers(&snapshot, |layer, field, request, output| {
+                     let mut theme = snapshot.layout.theme.clone();
+-                    let block = super::super::desktop_rows::shape(
++                    let (block, _) = super::super::desktop_rows::shape(
+                         &mut cache, &mut Vec::new(), &request, output, &mut theme, field, None, 1., |_| Ok(()), |_, _| Ok(()),
+                     )?;
+                     let whole = block.handle();
 diff --git a/rust/render/desktop_page.rs b/rust/render/desktop_page.rs
 index a289c603a..86122e851 100644
 --- a/rust/render/desktop_page.rs
