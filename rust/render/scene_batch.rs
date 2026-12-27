@@ -1125,6 +1125,7 @@ impl Painter<'_> {
                     }
                 }
                 clipped(batch, Canvas { mixing: mixes, ..canvas }, shape(shell), |batch| {
+                    let outer = batch.scroll_snap;
                     let mut canvas = Canvas { shifted: false, ..canvas };
                     if let Some(layout) = self.layout
                         && layout.layout.tree.nodes.get(command.element as usize)
@@ -1133,9 +1134,12 @@ impl Painter<'_> {
                         let offset = layout.layout.tree.offset(command.element);
                         let scale = stage(|s| f64::from(s.scale));
                         let [x, y] = loom_render::clip::scroll_shift(canvas.t, [offset.x, offset.y], scale);
+                        batch.scroll_snap = [outer[0] + x, outer[1] + y];
                         canvas.t = moved(x, y).then(canvas.t);
                     }
-                    super::exit_groups::clipped(batch, self.scene, command.element, body, |batch, range| self.walk(batch, range, canvas))
+                    let result = super::exit_groups::clipped(batch, self.scene, command.element, body, |batch, range| self.walk(batch, range, canvas));
+                    batch.scroll_snap = outer;
+                    result
                 })?;
             }
             Effect::Shadow {
@@ -1475,13 +1479,25 @@ impl Painter<'_> {
                     data,
                     outline,
                     stroke,
+                    trim,
                     join,
                     ..
                 },
             ) => {
-                let Some(found) = parsed(drawing::Outline::Text(data), [0.; 2]) else {
+                let Some(mut found) = parsed(drawing::Outline::Text(data), [0.; 2]) else {
                     return Ok(());
                 };
+                if let Some([start, end]) = *trim {
+                    if *stroke <= 0. {
+                        return Ok(());
+                    }
+                    let mut part = Outline::default();
+                    self.outlines.trace(&found.verbs, &found.points, Trim { start, end, ..Default::default() }, &mut part)?;
+                    if part.verbs.is_empty() {
+                        return Ok(());
+                    }
+                    found = std::rc::Rc::new(Trace { verbs: part.verbs, points: part.points, bounds: found.bounds });
+                }
                 if still
                     && batch.depth == 0
                     && *stroke == 0.
@@ -1503,28 +1519,49 @@ impl Painter<'_> {
                         None,
                     );
                 }
-                if batch.depth == 0
+                if trim.is_none()
+                    && batch.depth == 0
                     && canvas.alpha == 1.
                     && even(canvas.t)
                     && let [command] = self.scene.commands[body.clone()]
                     && bare(command.element)
-                    && let Some(brush) = loom_render::scene_strokes::mask_gradient(
-                        self.scene,
-                        command.step,
-                        operand,
-                        bounds,
-                        found.bounds,
-                        &found.verbs,
-                        &found.points,
-                    )
-                    && let Step::Shade { shell, .. } = command.step
                 {
-                    let scale = stage(|s| f64::from(s.scale));
-                    let mut clip = shape(shell);
-                    clip.frame = Edges::frame(canvas.t.bounds(clip.frame)).device(scale, false).points(scale);
-                    return clipped(batch, Canvas { t: Affine::IDENTITY, ..canvas }, clip, |batch| {
-                        Self::path_mask(batch, canvas, bounds, operand, &found, brush.1[0].color, Some(brush))
-                    });
+                    let single_stroke = match outline.as_slice() {
+                        [] => *stroke > 0.,
+                        [width] => *width > 0.,
+                        _ => false,
+                    };
+                    let direct = match command.step {
+                        Step::Fill { shell, color }
+                            if single_stroke
+                                && shell.radii == [0.; 4]
+                                && shell.frame == bounds
+                                && color[3] == 1.
+                                && self.layout.is_none_or(|p| p.is_bare_stroke_fill(owner)) =>
+                        {
+                            Some((packed(color, 1.), None))
+                        }
+                        Step::Shade { .. } => loom_render::scene_strokes::mask_gradient(
+                            self.scene,
+                            command.step,
+                            operand,
+                            bounds,
+                            found.bounds,
+                            &found.verbs,
+                            &found.points,
+                        ).map(|brush| (brush.1[0].color, Some(brush))),
+                        _ => None,
+                    };
+                    if let Some((color, brush)) = direct {
+                        let scale = stage(|s| f64::from(s.scale));
+                        let clip = BoxShape {
+                            frame: Edges::frame(canvas.t.bounds(bounds)).device(scale, false).points(scale),
+                            ..Default::default()
+                        };
+                        return clipped(batch, Canvas { t: Affine::IDENTITY, ..canvas }, clip, |batch| {
+                            Self::path_mask(batch, canvas, bounds, operand, &found, color, brush)
+                        });
+                    }
                 }
                 let reach = outline.iter().copied().fold(*stroke, f64::max);
                 let reach = if *join == Join::Miter {
@@ -1776,6 +1813,7 @@ impl Painter<'_> {
                 radius,
                 color,
             } => {
+                let alpha = color[3] * canvas.alpha;
                 let color = packed(color, canvas.alpha);
                 if color & 255 == 0 || shell.frame.width <= 0. || shell.frame.height <= 0. {
                     return Ok(());
@@ -1788,6 +1826,8 @@ impl Painter<'_> {
                     inset: false,
                     color,
                 };
+                let capture = batch.hosted_depth == 0 && !scene.exits.sources.is_empty() && canvas.t.straight();
+                let start = capture.then(|| stage(|s| s.frame.items.len()));
                 list(
                     batch,
                     canvas,
@@ -1797,7 +1837,11 @@ impl Painter<'_> {
                         ..Default::default()
                     },
                     1.,
-                )
+                )?;
+                if let Some(at) = start && stage(|s| s.frame.items.len()) > at {
+                    batch.exit_shadows.insert(at, alpha);
+                }
+                Ok(())
             }
             Step::Shade { shell, gradient } => {
                 let between = self.between(command.element, shell.frame, canvas);

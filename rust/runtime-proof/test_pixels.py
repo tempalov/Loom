@@ -164,11 +164,50 @@ class PixelComparison(unittest.TestCase):
                 self.assertIn("MissingReply(3)", result[scale]["projectionError"])
                 self.assertIn("MissingReply(9)", result[scale]["error"])
 
+    def test_a_page_that_places_letters_is_repeated_with_the_places_of_its_drawing(self):
+        self.check_repeated_replies(b"text.clusters", "pixels")
+
     def test_view_size_mismatch_retries_with_drawing_replies(self):
         self.check_repeated_replies(b"widthState", "drawing-hosts")
 
     def test_a_page_that_measures_text_is_repeated_with_the_sizes_of_its_drawing(self):
         self.check_repeated_replies(b"text.measure", "pixels")
+
+    def test_missing_reply_on_text_measured_page_retries_with_pixels(self):
+        from contextlib import contextmanager
+        from unittest.mock import patch
+        from pixels import page
+
+        with tempfile.TemporaryDirectory() as folder:
+            bundle = Path(folder)
+            (bundle / "steps").write_text("2")
+            (bundle / "script.json").write_text('{"scripts":[{"steps":[{}]}]}')
+            (bundle / "page.loomb").write_bytes(b"text.measure")
+            row = dict(recorded=True, page="fixture", bundle=folder, projection=folder)
+            modes = []
+
+            @contextmanager
+            def replay(command, timeout, env, source=None):
+                if command[1] in ("pixels", "drawing-hosts") and isinstance(command[-1], Path):
+                    modes.append(command[1])
+                    command[-1].write_bytes(b"measured")
+                    yield io.BytesIO()
+                    return
+                scale = int(command[-1])
+                if command[0] == "rust" and command[2] == bundle / "hosts":
+                    raise ValueError("layout: MissingReply(0)")
+                data = bytearray()
+                for step in range(2):
+                    pixels = bytes([1, 2, 3, 255, 5, 6, 7, 255]) * scale ** 2
+                    data.extend(frame(step, scale, 2 * scale, scale, pixels))
+                yield io.BufferedReader(io.BytesIO(data))
+
+            with patch("pixels.capture", replay):
+                result = page(row, "swift", "rust", 5, bundle)
+            self.assertEqual(modes, ["pixels", "pixels"])
+            self.assertEqual(result["status"], "equal")
+            self.assertEqual(result["1"]["nonuniformFrames"], 2)
+            self.assertEqual(result["2"]["nonuniformFrames"], 2)
 
     def check_repeated_replies(self, code, mode):
         from contextlib import contextmanager
@@ -216,6 +255,9 @@ class PixelComparison(unittest.TestCase):
 
     def test_missing_text_measurement_retries_with_drawing_hosts(self):
         self.check_drawing_hosts(r'Error: "open: Unsupported(\"standard library function\")"', b"text.measure")
+
+    def test_missing_text_measurements_while_scrolling_retry_with_the_drawing(self):
+        self.check_drawing_hosts("scroll motion: MissingReply(1)", b"text.measure")
 
     def check_drawing_hosts(self, error, code=b""):
         from contextlib import contextmanager

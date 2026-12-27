@@ -41,13 +41,31 @@ pub use border::{
 use std::{
     any::Any,
     collections::HashMap,
+    hash::{BuildHasherDefault, Hasher},
     sync::{
         Arc, LazyLock, PoisonError, RwLock,
         atomic::{AtomicU64, Ordering},
     },
 };
 
-type Kept = HashMap<u64, Arc<dyn Any + Send + Sync>>;
+type Kept = HashMap<u64, Arc<dyn Any + Send + Sync>, BuildHasherDefault<NumberHasher>>;
+
+#[derive(Default)]
+struct NumberHasher(u64);
+
+impl Hasher for NumberHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        bytes.iter().for_each(|&byte| self.write_u64(byte.into()));
+    }
+
+    fn write_u64(&mut self, number: u64) {
+        self.0 = (self.0.rotate_left(8) ^ number).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
 
 static KEPT: LazyLock<RwLock<Kept>> = LazyLock::new(RwLock::default);
 static LAST: AtomicU64 = AtomicU64::new(0);
@@ -102,6 +120,11 @@ pub fn bytes(work: impl FnOnce() -> Option<Vec<u8>>) -> LoomBridgeAnswer {
 pub fn find<T: Any + Send + Sync>(id: u64) -> Option<Arc<T>> {
     let kept = KEPT.read().unwrap_or_else(PoisonError::into_inner);
     kept.get(&id).cloned()?.downcast().ok()
+}
+
+pub(crate) fn with<T: Any, R>(id: u64, work: impl FnOnce(&T) -> R) -> Option<R> {
+    let kept = KEPT.read().unwrap_or_else(PoisonError::into_inner);
+    kept.get(&id)?.downcast_ref().map(work)
 }
 
 fn read(bytes: &[u8], buffer: &mut [u8]) -> bool {

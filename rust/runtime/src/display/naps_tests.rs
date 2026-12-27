@@ -1,5 +1,5 @@
 use crate::binary::DecodeProfile;
-use crate::display::effects::Replicas;
+use crate::display::effects::{Corners, Replicas};
 use crate::display::list::EVERYWHERE;
 use crate::display::motion::Motions;
 use crate::display::paint::Pose;
@@ -478,6 +478,96 @@ fn animate(page: &mut PageLayout, e: u32, fields: &[(&str, Input<'_>)]) {
 }
 
 #[test]
+fn keyframes_drive_the_stroke_of_a_mask_without_drawing_a_border() {
+    use crate::display::{Cap, Join, MaskOperand};
+
+    let mut page = repeaters(1);
+    let dot = page.layout.tree.children(page.root())[0];
+    let end = Input::List(&[Input::Int(0), Input::Int(1)]);
+    let width = Input::List(&[Input::Int(2), Input::Int(6)]);
+    animate(&mut page, dot, &[
+        ("strokeEnd", end), ("lineWidth", width), ("duration", Input::Double(1.0)), ("curve", Input::Text("linear")),
+    ]);
+    let mut fx = page.effects.remove(&dot).unwrap();
+    std::sync::Arc::make_mut(&mut fx).mask = Some(MaskOperand::Path {
+        trim: None, data: "M0 0 L12 12".into(), outline: vec![], stroke: 8., cap: Cap::Round, join: Join::Round, even_odd: false,
+    });
+    page.effects.insert(dot, fx);
+    let size = Size { width: 420., height: 300. };
+    let mut scene = Scene::default();
+    for (time, width) in [(0., 2.), (0.5, 4.), (1., 8.)] {
+        page.scene_at(Stage::at(time), size, Grid::default(), &mut scene);
+        let MaskOperand::Path { stroke, trim, .. } = scene.masks[0] else { panic!() };
+        if time < 1. {
+            let [start, end] = trim.unwrap();
+            assert_eq!(start, 0.);
+            assert!((end - time).abs() < 1e-5);
+        } else {
+            assert_eq!(trim, None);
+        }
+        assert!((stroke - width).abs() < 1e-5, "stroke {stroke} at {time}");
+        assert!(!scene.commands.iter().any(|c| c.element == dot && matches!(c.step, Step::Border { .. })));
+    }
+}
+
+#[test]
+fn a_new_path_mask_starts_its_existing_stroke_keyframes() {
+    use crate::display::{Cap, Join, MaskOperand};
+
+    let mut page = repeaters(1);
+    let dot = page.layout.tree.children(page.root())[0];
+    let end = Input::List(&[Input::Int(0), Input::Int(1)]);
+    animate(&mut page, dot, &[
+        ("strokeEnd", end), ("duration", Input::Double(1.0)), ("curve", Input::Text("linear")),
+    ]);
+    let size = Size { width: 420., height: 300. };
+    let mut scene = Scene::default();
+    page.scene_at(Stage::at(2.), size, Grid::default(), &mut scene);
+    assert!(scene.masks.is_empty());
+
+    let mut fx = page.effects.remove(&dot).unwrap();
+    std::sync::Arc::make_mut(&mut fx).mask = Some(MaskOperand::Path {
+        trim: None, data: "M0 0 L12 12".into(), outline: vec![], stroke: 4., cap: Cap::Round, join: Join::Round, even_odd: false,
+    });
+    page.effects.insert(dot, fx);
+    page.repaint(dot);
+    for (time, end) in [(5., 0.), (5.5, 0.5)] {
+        scene = Scene::default();
+        page.scene_at(Stage::at(time), size, Grid::default(), &mut scene);
+        let MaskOperand::Path { trim: Some([start, actual]), .. } = scene.masks[0] else { panic!("missing animated mask at {time}") };
+        assert_eq!(start, 0.);
+        assert!((actual - end).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn returning_path_mask_keeps_the_phase_of_its_repeating_stroke() {
+    use crate::display::{Cap, Join, MaskOperand};
+
+    let mut page = repeaters(1);
+    let root = page.root();
+    let dot = page.layout.tree.children(root)[0];
+    let end = Input::List(&[Input::Int(0), Input::Int(1)]);
+    animate(&mut page, dot, &[
+        ("strokeEnd", end), ("duration", Input::Double(1.0)), ("repeat", Input::Bool(true)), ("curve", Input::Text("linear")),
+    ]);
+    let mut fx = page.effects.remove(&dot).unwrap();
+    std::sync::Arc::make_mut(&mut fx).mask = Some(MaskOperand::Path {
+        trim: None, data: "M0 0 L12 12".into(), outline: vec![], stroke: 4., cap: Cap::Round, join: Join::Round, even_odd: false,
+    });
+    page.effects.insert(dot, fx);
+    let size = Size { width: 420., height: 300. };
+    page.scene_at(Stage::at(0.0), size, Grid::default(), &mut Scene::default());
+    page.layout.tree.set_children(root, &[]);
+    page.scene_at(Stage::at(0.5), size, Grid::default(), &mut Scene::default());
+    page.layout.tree.set_children(root, &[dot]);
+    let mut scene = Scene::default();
+    page.scene_at(Stage::at(0.75), size, Grid::default(), &mut scene);
+    let MaskOperand::Path { trim: Some([_, end]), .. } = scene.masks[0] else { panic!("missing animated mask") };
+    assert!((end - 0.75).abs() < 1e-5, "phase {end}");
+}
+
+#[test]
 fn either_the_parent_or_the_dot_can_move_into_view() {
     for parent in [false, true] {
         let mut page = repeaters(1);
@@ -747,6 +837,45 @@ impl Rows {
 
 fn eased(duration: f64) -> Effects {
     Effects { motions: Some(Motions { duration, ..Default::default() }), ..Default::default() }
+}
+
+#[test]
+fn rounded_clips_use_circular_corners_while_the_radii_interpolate() {
+    let mut page = repeaters(2);
+    let root = page.root();
+    let [panel, dot] = page.layout.tree.children(root)[..] else { panic!() };
+    page.layout.tree.m(panel).kind = Kind::ZStack;
+    page.layout.tree.set_children(root, &[panel]);
+    page.layout.tree.set_children(panel, &[dot]);
+    page.layout.tree.put(panel, Frame { x: 10., y: 10., width: 48., height: 48. });
+    page.layout.tree.put(dot, Frame { x: 4., y: 4., width: 12., height: 12. });
+    page.paints[panel as usize].clips = true;
+    let set_radius = |page: &mut PageLayout, radius| {
+        let corners = Corners { radii: [radius; 4], smooth: true, proportional: false };
+        page.effects.insert(panel, Effects { corners: Some(corners), ..eased(0.5) }.into());
+        page.repaint(panel);
+    };
+    let show_clip = |page: &mut PageLayout, time| {
+        let mut scene = Scene::default();
+        let size = Size { width: 420., height: 300. };
+        page.scene_at(Stage::at(time), size, Grid::default(), &mut scene);
+        scene.commands.iter().find_map(|command| match command.step {
+            Step::Group { effect: Effect::Clip(shell), .. } if command.element == panel => Some(shell),
+            _ => None,
+        }).unwrap()
+    };
+    set_radius(&mut page, 12.);
+    let rest = show_clip(&mut page, 0.);
+    assert_eq!((rest.radii, rest.smooth), ([12.; 4], true));
+
+    set_radius(&mut page, 4.);
+    let first = show_clip(&mut page, 0.1);
+    assert_eq!((first.radii, first.smooth), ([12.; 4], false));
+    let middle = show_clip(&mut page, 0.3);
+    assert!((4.0..12.0).contains(&middle.radii[0]));
+    assert!(!middle.smooth);
+    let end = show_clip(&mut page, 0.7);
+    assert_eq!((end.radii, end.smooth), ([4.; 4], true));
 }
 
 fn aside(offset: [f64; 2]) -> Pose {

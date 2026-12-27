@@ -1,7 +1,9 @@
-use super::{Departure, FRAME, Grid, InstanceId, Kind, NIL, PageLayout, Size, Stage};
+use super::{Departure, ExitStyle, FRAME, Grid, InstanceId, Kind, NIL, PageLayout, Side, Size, Stage};
 use crate::display::{
-    ExitOpacity,
-    keyframes::{Channel, ExitScale},
+    ExitOpacity, Op, Rgba, Turn,
+    affine::Affine,
+    keyframes::{Channel, ExitScale, Playing},
+    motion::ExitGeometry,
 };
 use crate::{
     display::{Command, Effect, Step},
@@ -38,6 +40,7 @@ struct Place {
 pub struct Source {
     pub scope: usize,
     scale: Option<ExitScale>,
+    geometry: Option<Box<ExitPlacement>>,
     host: Host,
     parent: Host,
     parent_origin: [f64; 2],
@@ -52,9 +55,75 @@ pub struct Source {
     row: Option<Row>,
 }
 
+struct ExitPlacement {
+    motion: ExitGeometry,
+    origin: [f64; 2],
+    anchor: [f64; 2],
+    captured: Affine,
+    shadow: Option<ExitShadow>,
+}
+
+struct ExitShadow {
+    frame: Frame,
+    offset: [f64; 2],
+    radius: f64,
+    color: Rgba,
+    track: Playing,
+}
+
+#[derive(Clone, Copy)]
+pub struct ExitShadowSample {
+    pub frame: Frame,
+    pub offset: [f64; 2],
+    pub radius: f64,
+    pub color: Rgba,
+}
+
+#[derive(Clone, Copy)]
+pub struct ExitPlacementSample {
+    pub frame: Frame,
+    pub placed: Affine,
+    pub delta: Affine,
+    pub shadow: Option<ExitShadowSample>,
+}
+
+impl ExitShadow {
+    fn sample(&self, time: f64) -> Option<ExitShadowSample> {
+        let progress = self.track.progress(time)?;
+        let opacity = self.track.value(Channel::ShadowOpacity, progress)?.clamp(0., 1.);
+        let mut color = self.color;
+        color[3] *= opacity;
+        (color[3] > 0.).then_some(ExitShadowSample { frame: self.frame, offset: self.offset, radius: self.radius, color })
+    }
+}
+
+impl ExitPlacement {
+    fn placed(frame: Frame, turn: Turn, [u, v]: [f64; 2]) -> Option<Affine> {
+        let [x, y] = turn.scale;
+        if turn.angle != 0. || x <= 0. || y <= 0. {
+            return None;
+        }
+        let dx = frame.x + (1. - x) * frame.width * u + turn.offset[0];
+        let dy = frame.y + (1. - y) * frame.height * v + turn.offset[1];
+        [x, y, dx, dy].into_iter().all(f64::is_finite)
+            .then(|| Affine::scaled(x, y).then(Affine::moved(dx, dy)))
+    }
+
+    fn sample(&self, time: f64) -> Option<ExitPlacementSample> {
+        let (mut frame, turn) = self.motion.at(time);
+        frame.x += self.origin[0];
+        frame.y += self.origin[1];
+        let placed = Self::placed(frame, turn, self.anchor)?;
+        let delta = self.captured.then(placed);
+        let shadow = self.shadow.as_ref().and_then(|shadow| shadow.sample(time));
+        Some(ExitPlacementSample { frame, placed, delta, shadow })
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Sample {
     pub zoom: Option<(f64, [f64; 2])>,
+    pub geometry: Option<ExitPlacementSample>,
     pub host: Option<u32>,
     pub time: f64,
     pub id: u64,
@@ -75,12 +144,24 @@ impl Sample {
     }
 }
 
+struct Active {
+    element: u32,
+    frame: Frame,
+    sinks: bool,
+    host: Host,
+    scale: Option<ExitScale>,
+    geometry: Option<Box<ExitPlacement>>,
+    parent: Host,
+    origin: [f64; 2],
+    followers: Followers,
+}
+
 #[derive(Default)]
 pub struct ExitGroups {
     pub sources: Vec<Source>,
     pub samples: Vec<Sample>,
     pub skipped: Vec<(u64, u32)>,
-    active: Vec<HostedExit<(u32, Frame, bool, Host, Option<ExitScale>, Host, [f64; 2], Followers)>>,
+    active: Vec<HostedExit<Active>>,
     places: Vec<Place>,
     trails: Vec<Followers>,
     taken: Vec<(u64, u32)>,
@@ -125,6 +206,56 @@ impl PageLayout {
             t.ty + t.d * (frame.y + frame.height / 2.),
         ];
         ExitScale::capture(track, time, center)
+    }
+
+    fn exit_geometry(&self, element: u32, frame: Frame, commands: &[Command], departure: &Departure) -> Option<Box<ExitPlacement>> {
+        let kind = self.layout.tree.n(element).kind;
+        if !matches!(kind, Kind::HStack | Kind::VStack | Kind::ZStack)
+            || self.entrances.active.contains_key(&element)
+            || self.matching.arriving_frame(element).is_some()
+            || self.effects.get(&element)?.motions.as_ref()?.scrub.is_some()
+        {
+            return None;
+        }
+        let traits = self.traits(element, kind);
+        let motion = self.movers.exit_geometry(element, &traits)?;
+        let shown = self.movers.shown(element)?;
+        let origin = [frame.x - shown.frame.x, frame.y - shown.frame.y];
+        let captured = ExitPlacement::placed(frame, shown.turn, traits.anchor)?.inverse()?;
+        let fades_without_distortion = match &departure.style {
+            ExitStyle::Fade(_) => true,
+            ExitStyle::Side(text, _) => {
+                let side = Side::read(text, crate::number::parse_double);
+                matches!(side.name, "fade" | "opacity") && side.blur.is_none()
+            }
+        };
+        let shadow = fades_without_distortion.then(|| self.exit_image_shadow(element, shown.frame, commands)).flatten();
+        Some(Box::new(ExitPlacement { motion, origin, anchor: traits.anchor, captured, shadow }))
+    }
+
+    fn exit_image_shadow(&self, element: u32, owner: Frame, commands: &[Command]) -> Option<ExitShadow> {
+        let (image, mut frame) = exit_picture(element, commands)?;
+        if self.layout.tree.n(image).kind != Kind::Image {
+            return None;
+        }
+        let shown = self.movers.shown(image)?;
+        let plan = shown.shadow?;
+        if plan.follows_content || shown.shadow_opacity.unwrap_or(plan.opacity) > 0.
+            || shown.radii != [0.; 4]
+        {
+            return None;
+        }
+        let track = self.movers.channel_track(image, Channel::ShadowOpacity)?;
+        let [x, y] = self.content_origin(self.layout.tree.n(element).parent, false);
+        frame.x -= owner.x + x;
+        frame.y -= owner.y + y;
+        Some(ExitShadow {
+            frame,
+            offset: plan.offset,
+            radius: plan.radius,
+            color: self.theme.color(plan.ink, "black"),
+            track,
+        })
     }
 
     fn exit_fade(&self, commands: &[Command], time: f64) -> Option<ExitOpacity> {
@@ -206,7 +337,7 @@ impl PageLayout {
         }
     }
 
-    fn content_origin(&self, mut element: u32) -> [f64; 2] {
+    fn content_origin(&self, mut element: u32, include_offsets: bool) -> [f64; 2] {
         let tree = &self.layout.tree;
         let mut origin = [0., 0.];
         while element != NIL {
@@ -214,9 +345,13 @@ impl PageLayout {
             if !node.kind.transparent() {
                 let arrival = self.matching.arriving_frame(element);
                 let frame = arrival.unwrap_or_else(|| self.placed_frame(element));
-                let turn = self.movers.shown(element).map_or_else(|| self.turn(element), |shown| shown.turn);
-                origin[0] += frame.x + turn.offset[0];
-                origin[1] += frame.y + turn.offset[1];
+                let offset = if include_offsets {
+                    self.movers.shown(element).map_or_else(|| self.turn(element), |shown| shown.turn).offset
+                } else {
+                    [0.; 2]
+                };
+                origin[0] += frame.x + offset[0];
+                origin[1] += frame.y + offset[1];
                 if matches!(node.kind, Kind::Scroll | Kind::HScroll) {
                     let offset = tree.offset(element);
                     let slide = self.movers.updates.slide(element);
@@ -245,7 +380,7 @@ impl PageLayout {
             };
         }
         let mut frame = self.movers.shown(element).map_or(layer, |shown| shown.frame);
-        let origin = self.content_origin(tree.n(element).parent);
+        let origin = self.content_origin(tree.n(element).parent, true);
         frame.x += origin[0];
         frame.y += origin[1];
         frame
@@ -347,16 +482,17 @@ impl ExitGroups {
                 origin[0] -= carried[0];
                 origin[1] -= carried[1];
             }
-            let data = (
-                source.element,
-                source.frame,
-                source.departure.sinks,
-                source.host,
-                source.scale.take(),
-                source.parent,
+            let data = Active {
+                element: source.element,
+                frame: source.frame,
+                sinks: source.departure.sinks,
+                host: source.host,
+                scale: source.scale.take(),
+                geometry: source.geometry.take(),
+                parent: source.parent,
                 origin,
-                followers(&places, source),
-            );
+                followers: followers(&places, source),
+            };
             if let Some(exit) = HostedExit::start(source.departure.as_ref().clone().during(page), data, now) {
                 self.active.push(exit);
                 self.taken.extend(page.matching.taker(source.element).map(|new| (source.id, new)));
@@ -374,28 +510,29 @@ impl ExitGroups {
             let mut gone = true;
             exit.sample(
                 now,
-                |&(element, frame, sinks, host, ref zoom, owner, origin, ref trail), mut pose| {
-                    gone = !page.present(element, id)
-                        && owner.is_none_or(|(parent, key)| page.present(parent, key))
-                        && host.is_none_or(|(parent, key)| page.present(parent, key));
+                |active, mut pose| {
+                    gone = !page.present(active.element, id)
+                        && active.parent.is_none_or(|(parent, key)| page.present(parent, key))
+                        && active.host.is_none_or(|(parent, key)| page.present(parent, key));
                     if gone && pose.opacity > 0. && pose.scale > 0. {
-                        if let Some((parent, _)) = owner {
-                            let current = page.content_origin(parent);
-                            pose.offset.x += current[0] - origin[0];
-                            pose.offset.y += current[1] - origin[1];
+                        if let Some((parent, _)) = active.parent {
+                            let current = page.content_origin(parent, true);
+                            pose.offset.x += current[0] - active.origin[0];
+                            pose.offset.y += current[1] - active.origin[1];
                         }
                         self.samples.push(Sample {
-                            host: host.map(|(e, _)| e),
-                            zoom: zoom.as_ref().and_then(|scale| scale.sample(now)),
+                            host: active.host.map(|(e, _)| e),
+                            zoom: active.scale.as_ref().and_then(|scale| scale.sample(now)),
+                            geometry: active.geometry.as_ref().and_then(|geometry| geometry.sample(now)),
                             time: now,
                             id,
-                            frame,
+                            frame: active.frame,
                             pose,
-                            sinks,
+                            sinks: active.sinks,
                             before: None,
                             scope: None,
                         });
-                        self.trails.push(trail.clone());
+                        self.trails.push(active.followers.clone());
                     }
                 },
             ) && gone
@@ -473,7 +610,7 @@ impl ExitGroups {
                     }
                 }
                 for &element in chain.iter().rev().skip(kept) {
-                    let index = self.source(page, element, command, (first, host), start..at, now);
+                    let index = self.source(page, element, commands, (first, host), start..at, now);
                     if let Some(source) = index.and_then(|index| self.sources.get_mut(index)) {
                         source.fades.extend(fade.clone());
                         if let Some(matched) = page.matched_owner(command.element, source.element) {
@@ -516,7 +653,7 @@ impl ExitGroups {
         &mut self,
         page: &PageLayout,
         element: u32,
-        command: &Command,
+        commands: &[Command],
         (scope, host): (usize, Host),
         range: Range<usize>,
         now: f64,
@@ -530,9 +667,12 @@ impl ExitGroups {
         let index = self.sources.len();
         let departure = self.memory.departure(page, element, instance, duration, index)?;
         let parent = page.layout.tree.host(element).map(|e| (e, page.identity(e).0));
-        let parent_origin = parent.map_or([0.; 2], |(parent, _)| page.content_origin(parent));
+        let parent_origin = parent.map_or([0.; 2], |(parent, _)| page.content_origin(parent, true));
+        let frame = page.shown_frame(element);
+        let steps = commands.get(range.clone())?;
         self.sources.push(Source {
-            scale: page.exit_scale(command, element, now),
+            scale: page.exit_scale(steps.first()?, element, now),
+            geometry: page.exit_geometry(element, frame, steps, &departure),
             scope,
             host,
             parent,
@@ -543,11 +683,23 @@ impl ExitGroups {
             start: range.start,
             end: range.end,
             element,
-            frame: page.shown_frame(element),
+            frame,
             row: page.row_around(element),
             departure,
         });
         Some(index)
+    }
+}
+
+fn exit_picture(owner: u32, commands: &[Command]) -> Option<(u32, Frame)> {
+    let (picture, groups) = commands.split_last()?;
+    let Step::Content(Op::Picture { frame, radius: 0. }) = picture.step else { return None };
+    match groups {
+        [] => Some((picture.element, frame)),
+        [group] if group.element == owner && matches!(group.step, Step::Group { effect: Effect::Transform(_), .. }) => {
+            Some((picture.element, frame))
+        }
+        _ => None,
     }
 }
 

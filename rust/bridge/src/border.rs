@@ -1327,6 +1327,10 @@ extern "C" fn loom_svg_compile(
     })
 }
 
+crate::border! {
+    fill loom_tiled_cells = crate::tiled::cells;
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn loom_tiled_read(
     map: *const u8,
