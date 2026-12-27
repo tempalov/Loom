@@ -1,4 +1,4 @@
-test "views leave inside containers as the only one" {
+test "views leave inside containers that lean" {
     advance(100)
     handle("hide")
     advance(16)
