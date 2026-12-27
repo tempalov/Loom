@@ -1,0 +1,1531 @@
+diff --git a/rust/motion/src/counter_roll.rs b/rust/motion/src/counter_roll.rs
+index f4156c12b..38aef021b 100644
+--- a/rust/motion/src/counter_roll.rs
++++ b/rust/motion/src/counter_roll.rs
+@@ -8,8 +8,8 @@ pub const COUNTER_ROLL: Curve = Curve {
+     duration: 0.42,
+     delay: 0.,
+ };
+-const RISE: f64 = 0.6;
+-const LEAST_SCALE: f64 = 0.3;
++pub(crate) const RISE: f64 = 0.6;
++pub(crate) const LEAST_SCALE: f64 = 0.3;
+ 
+ #[derive(Clone, Copy, Debug, PartialEq)]
+ pub struct ContentPose {
+diff --git a/rust/motion/src/lib.rs b/rust/motion/src/lib.rs
+index adaf48b92..1725b3107 100644
+--- a/rust/motion/src/lib.rs
++++ b/rust/motion/src/lib.rs
+@@ -19,6 +19,7 @@ mod rubber_band;
+ mod spring;
+ mod swipe;
+ mod swipe_layout;
++mod text_roll;
+ 
+ pub use counter_roll::{COUNTER_ROLL, ContentPose, CounterGlyph, CounterLine, CounterRoll};
+ pub use counter_text::{CounterMatch, CounterSegment, digit, is_format, is_nondecreasing, numeric_value, segments};
+@@ -55,6 +56,7 @@ pub use swipe::{SwipeButton, SwipeGeometry, SwipeMotion, SwipeParameters, SwipeS
+ pub use swipe_layout::{
+     ButtonFrame, ButtonLabel, SwipeHeader, SwipeIcon, SwipeLayout, SwipeMetrics, icon_plays, icon_plays_in,
+ };
++pub use text_roll::RollingDigit;
+ 
+ pub mod directional_slide;
+ pub mod effects;
+diff --git a/rust/motion/src/text_roll.rs b/rust/motion/src/text_roll.rs
+new file mode 100644
+index 000000000..87256d626
+--- /dev/null
++++ b/rust/motion/src/text_roll.rs
+@@ -0,0 +1,101 @@
++use crate::{
++    ContentPose,
++    counter_roll::{LEAST_SCALE, RISE},
++};
++
++const MOST_DIGITS: usize = 32;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct RollingDigit {
++    pub byte: usize,
++    pub steps: u32,
++}
++
++impl RollingDigit {
++    pub fn all(
++        text: &str,
++        is_picture: impl Fn(usize) -> bool,
++        turns: u32,
++    ) -> Option<Vec<RollingDigit>> {
++        let (mut byte, mut before) = (0, 0u32);
++        let mut found = Vec::new();
++        for character in loom_strings::characters(text) {
++            let at = byte;
++            byte += character.len();
++            let &[code @ b'0'..=b'9'] = character.as_bytes() else {
++                continue;
++            };
++            if is_picture(at) {
++                continue;
++            }
++            if found.len() == MOST_DIGITS {
++                return None;
++            }
++            let value = u32::from(code - b'0');
++            before = (before * 10 + value).min(1_000_000);
++            found.push(Self {
++                byte: at,
++                steps: value + 10 * turns.min(before / 10),
++            });
++        }
++        (!found.is_empty()).then_some(found)
++    }
++
++    pub fn shown(self, progress: f64) -> impl Iterator<Item = (u32, ContentPose)> {
++        let position = progress * f64::from(self.steps);
++        let step = |at: f64| at.clamp(0., f64::from(self.steps)) as u32;
++        (step(position.floor())..=step(position.ceil())).filter_map(move |step| {
++            let distance = f64::from(step) - position;
++            let amount = distance.abs().min(1.);
++            let opacity = f64::from((1. - amount) as f32);
++            (opacity > 0.).then_some((
++                step % 10,
++                ContentPose {
++                    offset: distance.clamp(-1., 1.) * RISE,
++                    scale: 1. - (1. - LEAST_SCALE) * amount,
++                    opacity,
++                },
++            ))
++        })
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn found(text: &str, turns: u32) -> Vec<(usize, u32)> {
++        let digits = RollingDigit::all(text, |_| false, turns).unwrap_or_default();
++        digits.iter().map(|digit| (digit.byte, digit.steps)).collect()
++    }
++
++    #[test]
++    fn only_separate_digits_roll_and_later_ones_turn_more_often() {
++        assert_eq!(found("$1,2", 0), [(1, 1), (3, 2)]);
++        assert_eq!(found("👋 7", 2), [(5, 7)]);
++        assert_eq!(found("1\u{fe0f}\u{20e3}3", 2), [(7, 3)]);
++        assert_eq!(found("٣ x", 2), []);
++        assert_eq!(found("1234", 2), [(0, 1), (1, 12), (2, 23), (3, 24)]);
++        assert_eq!(found("0.05", 2), [(0, 0), (2, 0), (3, 5)]);
++        assert_eq!(found(&"7".repeat(32), 5).len(), 32);
++        assert_eq!(found(&"7".repeat(33), 5), []);
++        let digits = RollingDigit::all("45", |byte| byte == 0, 2).unwrap();
++        assert_eq!(digits, [RollingDigit { byte: 1, steps: 5 }]);
++    }
++
++    #[test]
++    fn a_digit_shows_the_two_steps_around_its_position() {
++        let digit = RollingDigit { byte: 0, steps: 13 };
++        let shown = |progress| digit.shown(progress).collect::<Vec<_>>();
++        assert_eq!(shown(0.), [(0, ContentPose::REST)]);
++        assert_eq!(shown(1.), [(3, ContentPose::REST)]);
++        let [(old, leaving), (new, coming)] = shown(0.5)[..] else {
++            panic!("two steps")
++        };
++        assert_eq!((old, new), (6, 7));
++        assert_eq!((leaving.offset, coming.offset), (-0.3, 0.3));
++        assert_eq!((leaving.scale, leaving.opacity), (0.65, 0.5));
++        assert_eq!((coming.scale, coming.opacity), (0.65, 0.5));
++        assert_eq!(shown(1.2), []);
++    }
++}
+diff --git a/rust/render/desktop_counter.rs b/rust/render/desktop_counter.rs
+index 255e2a2d3..a6514a609 100644
+--- a/rust/render/desktop_counter.rs
++++ b/rust/render/desktop_counter.rs
+@@ -30,7 +30,7 @@ struct Counter {
+     glyphs: HashMap<String, ShapedText>,
+ }
+ 
+-fn property<'a>(request: &TextRequest<'a>, key: u16) -> Value {
++pub(super) fn property(request: &TextRequest<'_>, key: u16) -> Value {
+     request
+         .properties
+         .iter()
+@@ -47,7 +47,7 @@ pub(super) fn is_on(request: &TextRequest<'_>) -> Result<bool, Error> {
+     .map_err(|_| Error::Index)
+ }
+ 
+-fn single(text: &str, face: Face<'_>, kern: f32) -> Result<ShapedText, Error> {
++pub(super) fn single(text: &str, face: Face<'_>, kern: f32) -> Result<ShapedText, Error> {
+     let bytes = TableRange {
+         start: 0,
+         count: u32::try_from(text.len()).map_err(|_| Error::Limit)?,
+@@ -263,7 +263,7 @@ mod tests {
+             PageText::default()
+                 .prepare_layers(&snapshot, |layer, field, request, output| {
+                     let mut theme = snapshot.layout.theme.clone();
+-                    let block = super::super::desktop_rows::shape(
++                    let (block, _) = super::super::desktop_rows::shape(
+                         &mut cache, &mut Vec::new(), &request, output, &mut theme, field, None, 1., |_| Ok(()), |_, _| Ok(()),
+                     )?;
+                     let whole = block.handle();
+diff --git a/rust/render/desktop_page.rs b/rust/render/desktop_page.rs
+index a289c603a..07be6622a 100644
+--- a/rust/render/desktop_page.rs
++++ b/rust/render/desktop_page.rs
+@@ -9,8 +9,12 @@ mod desktop_quotes;
+ mod desktop_counter;
+ #[path = "desktop_letters.rs"]
+ mod desktop_letters;
++#[path = "desktop_roll.rs"]
++mod desktop_roll;
+ #[path = "desktop_morph.rs"]
+ mod desktop_morph;
++#[path = "desktop_range.rs"]
++mod desktop_range;
+ #[path = "desktop_rows.rs"]
+ mod desktop_rows;
+ #[path = "desktop_text.rs"]
+@@ -50,6 +54,7 @@ pub struct NativePage {
+     palette: Option<(u64, loom_render::runtime::Theme)>,
+     labels: desktop_morph::Labels,
+     letters: desktop_letters::Letters,
++    rolls: desktop_roll::Rolls,
+     counters: desktop_counter::Counters,
+     pictures: resources::NamedPictures,
+     slots: Vec<(u32, super::Picture)>,
+@@ -354,6 +359,7 @@ impl NativePage {
+             self.text_cache.begin(env);
+             self.labels.begin(env);
+             self.letters.begin();
++            self.rolls.begin(snapshot.session_id);
+             self.counters.begin(snapshot.session_id);
+             desktop_steps::prepare(&mut self.resources.steps, &mut self.blocks, &mut self.paragraphs, snapshot).map_err(|e| ("step labels".into(), e))?;
+             let theme_gen = snapshot.layout.theme.generation();
+@@ -370,7 +376,7 @@ impl NativePage {
+                     snapshot,
+                     &mut caches,
+                     |(text_cache, labels), layer, fast_key, output| {
+-                        if snapshot.layout.text_path(layer.element).is_some() {
++                        if snapshot.layout.text_path(layer.element).is_some() || snapshot.layout.text_roll(layer.element).is_some() {
+                             return Ok(false);
+                         }
+                         if text_cache.reuse_fast(fast_key, output)? {
+@@ -383,7 +389,7 @@ impl NativePage {
+                             output,
+                         )
+                     },
+-                    |(text_cache, _), key, output| Ok(snapshot.layout.text_path(key.fast.element).is_none() && text_cache.reuse(key, output)?),
++                    |(text_cache, _), key, output| Ok(snapshot.layout.text_path(key.fast.element).is_none() && snapshot.layout.text_roll(key.fast.element).is_none() && text_cache.reuse(key, output)?),
+                     |(text_cache, labels), layer, field_lines, mut request, cache_key, output| {
+                     if snapshot.layout.layout.tree.n(layer.element).kind == loom_render::Kind::TokenField {
+                         desktop_tokens::prepare(snapshot, layer, &mut request, output, &mut self.blocks, &mut self.paragraphs, |batch| self.pictures.prepare(batch, snapshot))?;
+@@ -393,6 +399,7 @@ impl NativePage {
+                     let mut used_inline = false;
+                     let (_, palette) = palette_slot
+                         .get_or_insert_with(|| (theme_gen, snapshot.layout.theme.clone()));
++                    let ranged = field_lines.is_none() && desktop_range::is_on(&request);
+                     match desktop_rows::shape(
+                         &mut self.paragraphs,
+                         &mut self.blocks,
+@@ -424,7 +431,7 @@ impl NativePage {
+                             Ok(())
+                         },
+                     ) {
+-                        Ok(block) if field_lines.is_none() && !used_inline && output.written_backgrounds().is_empty()
++                        Ok((block, _)) if field_lines.is_none() && !used_inline && output.written_backgrounds().is_empty()
+                             && output.written_spoilers().is_empty() && output.current_quote().is_none()
+                             && snapshot.layout.text_path(layer.element).is_some() =>
+                         {
+@@ -435,7 +442,13 @@ impl NativePage {
+                             }
+                             self.blocks.push(block);
+                         }
+-                        Ok(block) if field_lines.is_none() && desktop_morph::Labels::tracked(&request) => {
++                        Ok((block, spans)) if field_lines.is_none() && !ranged && snapshot.layout.text_roll(layer.element).is_some() => {
++                            if let Some(roll) = snapshot.layout.text_roll(layer.element) {
++                                self.rolls.prepare(&request, roll, &spans, &block, output)?;
++                            }
++                            self.blocks.push(block);
++                        }
++                        Ok((block, _)) if field_lines.is_none() && !ranged && desktop_morph::Labels::tracked(&request) => {
+                             let fast_key = (!used_inline && search.is_none())
+                                 .then(|| cache_key.map(|k| &k.fast))
+                                 .flatten();
+@@ -450,7 +463,7 @@ impl NativePage {
+                                 output,
+                             )?;
+                         }
+-                        Ok(block) if field_lines.is_none() && desktop_counter::Counters::tracked(&request)? => {
++                        Ok((block, _)) if field_lines.is_none() && !ranged && desktop_counter::Counters::tracked(&request)? => {
+                             self.counters.prepare(
+                                 &mut self.paragraphs,
+                                 &request,
+@@ -461,7 +474,10 @@ impl NativePage {
+                                 output,
+                             )?;
+                         }
+-                        Ok(block) => {
++                        Ok((mut block, _)) => {
++                            if ranged && !used_inline {
++                                desktop_range::cut(&request, &mut block, output)?;
++                            }
+                             if let Some(cache_key) = cache_key
+                                 && !used_inline
+                                 && search.is_none()
+@@ -495,6 +511,7 @@ impl NativePage {
+             self.text_cache.finish();
+             self.labels.finish();
+             self.counters.finish();
++            self.rolls.finish();
+             prepared.map_err(|e| (resource.unwrap_or_else(|| "text rows".into()), e))?;
+         }
+         let mut panel_resource = None;
+diff --git a/rust/render/desktop_range.rs b/rust/render/desktop_range.rs
+new file mode 100644
+index 000000000..f175c0d1c
+--- /dev/null
++++ b/rust/render/desktop_range.rs
+@@ -0,0 +1,88 @@
++use super::{
++    Error, TableRange,
++    desktop_counter::property,
++    resources::ShapedText,
++};
++use loom_render::{
++    page_text::{TextOutput, TextRequest},
++    text::Value,
++};
++use std::ops::Range;
++
++const LIMIT: i64 = 1 << 20;
++
++pub(super) fn is_on(request: &TextRequest<'_>) -> bool {
++    !matches!(property(request, 272), Value::Null)
++}
++
++fn units(request: &TextRequest<'_>) -> Result<Option<Range<i64>>, Error> {
++    let Value::List(range) = property(request, 272) else {
++        return Ok(None);
++    };
++    let &[from, to] = request.values.list(range).map_err(|_| Error::Index)? else {
++        return Ok(None);
++    };
++    let unit = |value| request.values.integer(value).filter(|n| (-LIMIT..=LIMIT).contains(n));
++    Ok(unit(from).zip(unit(to)).map(|(from, to)| from..to))
++}
++
++fn bytes(text: &str, units: &Range<i64>) -> TableRange {
++    let mut chars = text.chars();
++    let (mut unit, mut byte) = (0, 0);
++    let mut reach = |bound| {
++        while unit < bound {
++            let Some(ch) = chars.next() else { break };
++            unit += ch.len_utf16() as i64;
++            byte += ch.len_utf8() as u32;
++        }
++        byte
++    };
++    let start = reach(units.start);
++    TableRange { start, count: reach(units.end) - start }
++}
++
++pub(super) fn cut(
++    request: &TextRequest<'_>,
++    block: &mut ShapedText,
++    output: &mut TextOutput<'_>,
++) -> Result<(), Error> {
++    let Some(units) = units(request)? else {
++        return Ok(());
++    };
++    if !output.written_backgrounds().is_empty()
++        || !output.written_spoilers().is_empty()
++        || output.current_quote().is_some()
++    {
++        return Ok(());
++    }
++    let lines = output.take_lines();
++    if units.is_empty() {
++        return Ok(());
++    }
++    let piece = block.piece(bytes(&request.text, &units), units.contains(&-1))?;
++    for line in piece.lines(&lines) {
++        output.line(line?)?;
++    }
++    block.become_piece(piece);
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_range_counts_utf16_units_and_stops_at_the_ends_of_the_text() {
++        let found = |units: Range<i64>| {
++            let found = bytes("aя😀b", &units);
++            (found.start, found.count)
++        };
++        assert_eq!(found(0..1), (0, 1));
++        assert_eq!(found(1..2), (1, 2));
++        assert_eq!(found(2..4), (3, 4));
++        assert_eq!(found(4..5), (7, 1));
++        assert_eq!(found(-1..0), (0, 0));
++        assert_eq!(found(-5..90), (0, 8));
++        assert_eq!(found(9..90), (8, 0));
++    }
++}
+diff --git a/rust/render/desktop_roll.rs b/rust/render/desktop_roll.rs
+new file mode 100644
+index 000000000..824a7348a
+--- /dev/null
++++ b/rust/render/desktop_roll.rs
+@@ -0,0 +1,145 @@
++use super::{
++    Error, TableRange,
++    desktop_counter::{property, single},
++    resources::{Face, ShapedText, Span, TextPiece},
++};
++use crate::desktop::text;
++use loom_render::{
++    drawing::TextRoll,
++    list::TextLine,
++    motion::RollingDigit,
++    page_text::{TextOutput, TextRequest},
++    text::Value,
++};
++use std::collections::HashMap;
++
++#[derive(Default)]
++pub(super) struct Rolls {
++    session: u64,
++    previous: HashMap<u64, Shown>,
++    current: HashMap<u64, Shown>,
++    pieces: Vec<TextPiece>,
++    glyphs: Vec<ShapedText>,
++}
++
++struct Shown {
++    at: Option<f64>,
++    text: String,
++    size: [f32; 3],
++    is_stopped: bool,
++}
++
++impl Rolls {
++    pub(super) fn begin(&mut self, session: u64) {
++        self.previous.clear();
++        if self.session == session {
++            std::mem::swap(&mut self.current, &mut self.previous);
++        }
++        self.current.clear();
++        self.session = session;
++        self.pieces.clear();
++        self.glyphs.clear();
++    }
++
++    pub(super) fn finish(&mut self) {
++        self.previous.clear();
++    }
++
++    fn is_stopped(&mut self, request: &TextRequest<'_>, roll: TextRoll, block: &ShapedText) -> bool {
++        let (id, key) = (block.handle(), request.identity.0);
++        let size = [
++            text::loom_text_line_width(id, 0),
++            text::loom_text_ascent(id),
++            text::loom_text_descent(id),
++        ];
++        let is_stopped = self.previous.remove(&key).is_some_and(|old| {
++            roll.at.is_some()
++                && old.at == roll.at
++                && (old.is_stopped || old.text != request.text || old.size != size)
++        });
++        let text = request.text.to_string();
++        self.current.insert(key, Shown { at: roll.at, text, size, is_stopped });
++        is_stopped
++    }
++
++    pub(super) fn prepare(
++        &mut self,
++        request: &TextRequest<'_>,
++        roll: TextRoll,
++        spans: &[Span<'_>],
++        block: &ShapedText,
++        output: &mut TextOutput<'_>,
++    ) -> Result<(), Error> {
++        if self.is_stopped(request, roll, block)
++            || block.truncated
++            || !matches!(property(request, 272), Value::Null)
++        {
++            return Ok(());
++        }
++        let &[line] = output.written_lines() else {
++            return Ok(());
++        };
++        let span_at = |byte: usize| {
++            let holds = |span: &Span<'_>| (byte as u32).wrapping_sub(span.bytes.start) < span.bytes.count;
++            spans.iter().position(holds)
++        };
++        let is_picture = |byte| span_at(byte).is_some_and(|at| spans[at].attachment.is_some());
++        let Some(digits) = RollingDigit::all(&request.text, is_picture, roll.turns) else {
++            return Ok(());
++        };
++        output.take_lines();
++        let mut start = 0;
++        for end in digits.iter().map(|digit| digit.byte).chain([request.text.len()]) {
++            if start < end {
++                let still = TableRange { start: start as u32, count: (end - start) as u32 };
++                let piece = block.piece(still, false)?;
++                for line in piece.lines(&[line]) {
++                    output.line(line?)?;
++                }
++                self.pieces.push(piece);
++            }
++            start = end + 1;
++        }
++        let mut known = HashMap::new();
++        for digit in digits {
++            let at = span_at(digit.byte).ok_or(Error::Index)?;
++            let Span { face, kern, .. } = spans[at];
++            let metrics = Face { flags: face.flags & !1, ..face }.metrics()?;
++            let height = f64::from(metrics.ascent) + f64::from(metrics.descent);
++            let from = digit.byte as u32;
++            let extent = text::loom_text_extent(block.handle(), 0, from, from + 1);
++            let (left, right) = (f64::from(extent.left), f64::from(extent.right));
++            let baseline = f64::from(line.baseline);
++            let center = [
++                f64::from(line.x) + left + (right - left) / 2.,
++                baseline - f64::from(metrics.cap_height) / 2.,
++            ];
++            for (value, pose) in digit.shown(roll.progress) {
++                let id = match known.get(&(at, value)) {
++                    Some(&id) => id,
++                    None => {
++                        let glyph = single(&value.to_string(), face, kern)?;
++                        let id = glyph.handle();
++                        known.insert((at, value), id);
++                        self.glyphs.push(glyph);
++                        id
++                    }
++                };
++                let width = f64::from(text::loom_text_line_width(id, 0));
++                output.line(TextLine {
++                    block: id,
++                    line: 0,
++                    x: (center[0] - width / 2. * pose.scale) as f32,
++                    baseline: (center[1]
++                        + pose.offset * height
++                        + (baseline - center[1]) * pose.scale) as f32,
++                    scale: pose.scale as f32,
++                    opacity: line.opacity * pose.opacity as f32,
++                    tint: line.tint,
++                })?;
++            }
++        }
++        output.set_clip(None);
++        Ok(())
++    }
++}
+diff --git a/rust/render/desktop_rows.rs b/rust/render/desktop_rows.rs
+index 51734c5b3..2e16fefe9 100644
+--- a/rust/render/desktop_rows.rs
++++ b/rust/render/desktop_rows.rs
+@@ -758,10 +758,10 @@ pub(super) fn lay<'a>(
+     })
+ }
+ 
+-pub(super) fn shape(
++pub(super) fn shape<'a>(
+     cache: &mut Paragraphs,
+     headers: &mut Vec<resources::ShapedText>,
+-    request: &loom_render::page_text::TextRequest<'_>,
++    request: &loom_render::page_text::TextRequest<'a>,
+     output: &mut loom_render::page_text::TextOutput<'_>,
+     theme: &mut loom_render::runtime::Theme,
+     field_lines: Option<loom_render::page_text::FieldLines>,
+@@ -769,7 +769,7 @@ pub(super) fn shape(
+     scale: f64,
+     mut resolve: impl FnMut(&mut loom_render::page_images::PageImages) -> Result<(), Error>,
+     missing: impl FnMut(&str, &str) -> Result<(), Error>,
+-) -> Result<resources::ShapedText, Error> {
++) -> Result<(resources::ShapedText, Vec<Span<'a>>), Error> {
+     let laid = lay(cache, request, theme, field_lines, &mut resolve, missing)?;
+     let mut widths = Vec::new();
+     let room = if search.is_some() { f64::INFINITY } else { request.inner.width };
+@@ -917,7 +917,7 @@ pub(super) fn shape(
+     if let Some(header) = laid.quote.and_then(|quote| quote.header) {
+         headers.push(header);
+     }
+-    Ok(laid.block)
++    Ok((laid.block, laid.spans))
+ }
+ 
+ #[cfg(all(test, feature = "capture"))]
+diff --git a/rust/render/desktop_text_cache.rs b/rust/render/desktop_text_cache.rs
+index a2494f0b1..72341f100 100644
+--- a/rust/render/desktop_text_cache.rs
++++ b/rust/render/desktop_text_cache.rs
+@@ -374,7 +374,7 @@ fn push_value(buf: &mut Vec<u8>, values: Values<'_>, value: Value, depth: usize)
+ }
+ 
+ fn affects_text(key: u16) -> bool {
+-    matches!(key, 0 | 27 | 37 | 54 | 55 | 67 | 125 | 131 | 132 | 134 | 139 | 145 | 149 | 271)
++    matches!(key, 0 | 27 | 37 | 54 | 55 | 67 | 125 | 131 | 132 | 134 | 139 | 145 | 149 | 271 | 272)
+ }
+ 
+ fn encode_key(buf: &mut Vec<u8>, key: &TextLayerKey<'_>) -> bool {
+diff --git a/rust/render/exit_groups.rs b/rust/render/exit_groups.rs
+index 3af895699..a2d72d999 100644
+--- a/rust/render/exit_groups.rs
++++ b/rust/render/exit_groups.rs
+@@ -163,6 +163,45 @@ pub(super) fn walk(
+             scroll_snap: batch.scroll_snap, lenses, joined, id: source.id, items: start..end, skip, shadow_alphas, fades, matched, saved: None,
+         });
+     }
++    for source in sources().filter(|source| source.is_unseen) {
++        hold_unseen(batch, source, &mut draw)?;
++    }
++    Ok(())
++}
++
++fn hold_unseen(
++    batch: &mut Batch<'_>,
++    source: &drawing::ExitSource,
++    draw: &mut impl FnMut(&mut Batch<'_>, Range<usize>) -> Result<(), Error>,
++) -> Result<(), Error> {
++    let marks = || stage(|s| (s.frame.items.len(), s.frame.stops.len()));
++    let ((start, stops), held) = (marks(), batch.sources.len());
++    let (lenses, joined, skips) = (batch.lenses.len(), batch.joined.len(), batch.exit_skips.len());
++    draw(batch, source.start + 1..source.end)?;
++    let items = start..marks().0;
++    batch.sources.push(Source {
++        scroll_snap: batch.scroll_snap,
++        shadow_alphas: batch.exit_shadows.split_off(&start).into_iter().map(|(at, alpha)| (at - start, alpha)).collect(),
++        lenses: batch.lenses.split_off(lenses),
++        joined: batch.joined.split_off(joined).into_iter().map(|(_, lens)| lens).collect(),
++        id: source.id,
++        skip: batch.exit_skips.split_off(skips),
++        fades: source.fades.iter().take(1).map(|(_, track)| (items.clone(), track.clone())).collect(),
++        matched: source.matched.iter().take(1).map(|&(_, element)| (items.clone(), element)).collect(),
++        items,
++        saved: None,
++    });
++    preserve(&mut batch.sources[held..]);
++    let mut index = 0;
++    batch.sources.retain(|source| {
++        index += 1;
++        index <= held || source.saved.is_some()
++    });
++    stage(|s| {
++        s.frame.items.truncate(start);
++        s.frame.stops.truncate(stops);
++        s.layers.forget(start);
++    });
+     Ok(())
+ }
+ 
+@@ -261,12 +300,10 @@ impl Groups {
+         {
+             self.previous
+                 .retain(|(src, _)| scene.exits.samples.iter().any(|s| s.id == src.id));
+-            if let Some(recorded) = &next.frame {
+-                self.previous.extend(sources.into_iter().map(|mut src| {
+-                    let frame = src.saved.take().unwrap_or_else(|| recorded.clone());
+-                    (src, frame)
+-                }));
+-            }
++            self.previous.extend(sources.into_iter().filter_map(|mut src| {
++                let frame = src.saved.take().or_else(|| next.frame.clone())?;
++                Some((src, frame))
++            }));
+         } else {
+             self.previous.clear();
+         }
+diff --git a/rust/render/page_tests.rs b/rust/render/page_tests.rs
+index 4513016df..f894234bb 100644
+--- a/rust/render/page_tests.rs
++++ b/rust/render/page_tests.rs
+@@ -392,3 +392,96 @@ fn exiting_shadow_fades_before_alpha_is_packed() {
+         Some(58)
+     );
+ }
++
++#[test]
++fn a_roll_turns_the_digits_in_and_ends_as_the_plain_text() {
++    use loom_render::runtime::{PageEvent, SlotId, StateInput};
++
++    let hex = concat!(
++        "4c4f4f4d04000c0006616d6f756e740524312e32350770656e64696e67026174066c696e656172086475726174696f6e0574",
++        "75726e730563757276650a6d6f6e6f73706163656407236666303030300a746f704c656164696e6700030105020301040300",
++        "000201010006010101020003040003040005050c050304060708000203000600010019000328ac0005091200050a1b000302",
++        "ad0101000200030200050b0a0003c8010b00035001000100000700",
++    );
++    let bytes: Vec<_> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
++    let _guard = media::tests::exclusive();
++    let mut capture = Capture::open(100., 40., 2.).unwrap();
++    let mut measure = DesktopMeasurer::new(2.);
++    let mut surface = PageSurface { viewport: Size { width: 100., height: 40. }, ..Default::default() };
++    let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut measure).unwrap();
++    let mut native = NativePage::default();
++    let mut shown = |amount: &str, pending, at, now| {
++        surface.now = now;
++        let state = [StateInput::Text(amount), StateInput::Bool(pending), StateInput::Double(at)];
++        let events: Vec<_> = state.into_iter().enumerate().map(|(slot, value)| PageEvent::Set(SlotId(slot as u32), value)).collect();
++        let snapshot = page.step(&events, &[], surface, &mut measure).unwrap();
++        let moves_on = snapshot.moves_on;
++        let scene = native.proof_scene(&snapshot).unwrap();
++        capture.render(scene.revision(), Input::Runtime(scene.frame())).unwrap();
++        (capture.expose().unwrap(), moves_on)
++    };
++    let (zeros, _) = shown("$0.00", false, 0., 1.);
++    let (plain, _) = shown("$1.25", false, 0., 2.);
++    let (other, _) = shown("$1.26", false, 0., 3.);
++    assert!(shown("$1.25", true, 0., 4.) == (zeros.clone(), false));
++    assert!(shown("$1.25", false, 5., 5.) == (zeros.clone(), true));
++    let (rolling, moves_on) = shown("$1.25", false, 5., 6.);
++    assert!(moves_on && rolling != plain && rolling != zeros);
++    assert!((0..80).all(|y| (0..24).all(|x| rolling.get_pixel(x, y) == plain.get_pixel(x, y))));
++    assert!(shown("$1.25", false, 5., 7.) == (plain.clone(), false));
++    assert!(shown("$1.25", false, 8., 9.).0 == rolling);
++    assert!(shown("$1.26", false, 8., 9.1).0 == other);
++    assert!(shown("$1.26", false, 8., 9.2).0 == other);
++    assert!(shown("$1.25", false, 11., 12.).0 == rolling);
++    let mut hosted = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut measure).unwrap();
++    hosted.set_native_loops();
++    let start = [PageEvent::Set(SlotId(2), StateInput::Double(surface.now))];
++    assert!(!hosted.step(&start, &[], surface, &mut measure).unwrap().moves_on);
++}
++
++#[test]
++fn a_glyph_range_draws_only_its_part_of_the_text() {
++    use loom_render::runtime::{PageEvent, SlotId, StateInput};
++
++    let pages = [
++        concat!(
++            "4c4f4f4d090006000466726f6d02746f0631322020333407236666303030300a746f704c656164696e670000020103000203",
++            "c601000103010001010b02000203000400000503190003281200050410050000020003020005050a0003c8010b0003500100",
++            "010000070000",
++        ),
++        concat!(
++            "4c4f4f4d090007000466726f6d02746f06313220203334072366663030303009746578744d6f7270680a746f704c65616469",
++            "6e670000020103000203c601000103010001010b020002030005000005031900032812000504950005051005000002000302",
++            "0005060a0003c8010b0003500100010000070000",
++        ),
++        concat!(
++            "4c4f4f4d090006000466726f6d02746f0631322020333407236666303030300a746f704c656164696e670000020103000203",
++            "c601000103010001010b02000203000500000503190003281200050483000210050000020003020005050a0003c8010b0003",
++            "500100010000070000",
++        ),
++    ];
++    let _guard = media::tests::exclusive();
++    for hex in pages {
++        let bytes: Vec<_> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
++        let mut capture = Capture::open(100., 40., 1.).unwrap();
++        let mut measure = DesktopMeasurer::new(1.);
++        let mut surface = PageSurface { viewport: Size { width: 100., height: 40. }, ..Default::default() };
++        let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut measure).unwrap();
++        let mut native = NativePage::default();
++        let mut shown = |from, to| {
++            surface.now += 1.;
++            let bounds = [(0, from), (1, to)].map(|(slot, unit)| PageEvent::Set(SlotId(slot), StateInput::Int(unit)));
++            let snapshot = page.step(&bounds, &[], surface, &mut measure).unwrap();
++            let scene = native.proof_scene(&snapshot).unwrap();
++            capture.render(scene.revision(), Input::Runtime(scene.frame())).unwrap();
++            capture.expose().unwrap()
++        };
++        let [whole, left, right, none, back] = [(0, 99), (0, 3), (3, 6), (3, 3), (-9, 99)].map(|(from, to)| shown(from, to));
++        let inked = |image: &image::RgbaImage| image.pixels().any(|p| p.0[0] != 0);
++        assert!(inked(&left) && inked(&right) && !inked(&none));
++        assert!(whole.pixels().zip(left.pixels()).zip(right.pixels()).all(|((whole, left), right)| {
++            whole == left && right.0[0] == 0 || whole == right && left.0[0] == 0
++        }));
++        assert!(whole == back);
++    }
++}
+diff --git a/rust/render/resources.rs b/rust/render/resources.rs
+index 0aef1cf3d..52e8ea182 100644
+--- a/rust/render/resources.rs
++++ b/rust/render/resources.rs
+@@ -124,6 +124,12 @@ pub struct TextPiece {
+ }
+ 
+ impl ShapedText {
++    pub(super) fn become_piece(&mut self, mut piece: TextPiece) {
++        if piece.handle != 0 {
++            std::mem::swap(&mut self.handle, &mut piece.handle);
++        }
++    }
++
+     pub fn piece(&self, bytes: TableRange, token: bool) -> Result<TextPiece, Error> {
+         let piece = text::loom_text_piece(self.handle, bytes.start, end(bytes)?, token);
+         Ok(TextPiece {
+diff --git a/rust/render/runtime_tests.rs b/rust/render/runtime_tests.rs
+index 65145f993..a8d264290 100644
+--- a/rust/render/runtime_tests.rs
++++ b/rust/render/runtime_tests.rs
+@@ -1574,3 +1574,60 @@ fn picture_mask_tints_a_bare_fill_without_a_group_like_swift() {
+     resources.1 = Some(layout);
+     assert!(drawn(&resources, 0, bounds, 0., color, false).1 > 0);
+ }
++
++fn leaving_pixels(page: &str, steps: &[(f64, &[u32])], at: [u32; 2]) -> Vec<[u8; 4]> {
++    use loom_render::list::Trust;
++    use loom_render::runtime::{Page, PageEvent, PageLayout, PageSurface, Size, SlotId, StateInput};
++    struct LayoutOnly<'a>(&'a PageLayout);
++    impl loom_render::runtime::Bindings for LayoutOnly<'_> {
++        fn layout(&self) -> Option<&PageLayout> {
++            Some(self.0)
++        }
++    }
++    let bytes: Vec<u8> = (0..page.len()).step_by(2).map(|i| u8::from_str_radix(&page[i..i + 2], 16).unwrap()).collect();
++    let _guard = media::tests::exclusive();
++    let mut capture = Capture::open(40., 40., 1.).unwrap();
++    let mut measure = DesktopMeasurer::new(1.);
++    let mut surface = PageSurface { viewport: Size { width: 40., height: 40. }, now: 1., ..PageSurface::default() };
++    let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut measure).unwrap();
++    let (mut pixels, mut pixel) = (Vec::new(), [0; 4]);
++    for (index, (now, leaving)) in std::iter::once(&(1., &[][..])).chain(steps).enumerate() {
++        surface.now = *now;
++        let events: Vec<_> = leaving.iter().map(|&slot| PageEvent::Set(SlotId(slot), StateInput::Bool(false))).collect();
++        let shown = page.step(&events, &[], surface, &mut measure).unwrap();
++        let revision = Revision { session: 1, display: index as u64 + 1, resources: 1 };
++        let frame = RuntimeFrame { display: shown.display, resources: &LayoutOnly(shown.layout) };
++        if let Some(image) = capture.render(revision, Input::Runtime(frame)).unwrap() {
++            pixel = image.get_pixel(at[0], at[1]).0;
++        }
++        pixels.push(pixel);
++    }
++    pixels
++}
++
++#[test]
++fn views_that_leave_one_after_the_other_keep_the_order_of_the_page() {
++    let page = "4c4f4f4d06000800056669727374067365636f6e6407236666303030300e7c666164652f312f6c696e65617207233030303066660a746f704c656164696e67137374727563747572616c416e696d6174696f6e01010700020102020200020101000101010007110004110005030a0003280b000328330005040013000001000f00012601000101110004110005050a0003280b000328330005040013000001030f00012601010104020003020005060a0003500b0003500202050600000800030000";
++    let together = leaving_pixels(page, &[(1., &[0, 1]), (1., &[]), (1.5, &[])], [5, 5]);
++    let apart = leaving_pixels(page, &[(1., &[1]), (1., &[0]), (1.5, &[])], [5, 5]);
++    assert_eq!(apart, together);
++    assert!(apart[3][2] > apart[3][0], "{apart:?}");
++}
++
++#[test]
++fn a_view_that_leaves_before_its_keyframes_showed_it_goes_on_playing_them() {
++    let page = "4c4f4f4d060008000573686f776e0723666630303030086475726174696f6e076f7061636974790e7c666164652f312f6c696e6561720a746f704c656164696e67137374727563747572616c416e696d6174696f6e0202030401070001010200010101000004110005110005020a0003280b000328480008000302060203000302330005050013000001000f00012601000101020003020005060a0003500b00035001020300000801030000";
++    let pixels = leaving_pixels(page, &[(1., &[0]), (1.5, &[]), (2., &[])], [5, 5]);
++    assert_eq!((pixels[0][0], pixels[1][0], pixels[3][0]), (0, 0, 0), "{pixels:?}");
++    assert!((63..=65).contains(&pixels[2][0]), "{pixels:?}");
++}
++
++#[test]
++fn a_view_that_leaves_before_its_keyframes_showed_it_goes_on_growing_too() {
++    let page = "4c4f4f4d060009000573686f776e0723666630303030086475726174696f6e076f706163697479057363616c650e7c666164652f312f6c696e6561720a746f704c656164696e67137374727563747572616c416e696d6174696f6e020303040501080001010200010101000004110005110005020a00033c0b00033c4800080003020602030003020602049a9999999999c93f0302330005060013000001000f00012601000101020003020005070a0003500b00035001020300000801030000";
++    let steps: [(f64, &[u32]); 3] = [(1., &[0]), (1.5, &[]), (2., &[])];
++    let inside = leaving_pixels(page, &steps, [8, 8]);
++    let outside = leaving_pixels(page, &steps, [4, 4]);
++    assert!((63..=65).contains(&inside[2][0]), "{inside:?}");
++    assert_eq!((inside[1][0], outside[2][0], inside[3][0]), (0, 0, 0), "{inside:?} {outside:?}");
++}
+diff --git a/rust/render/src/page_paint.rs b/rust/render/src/page_paint.rs
+index ff94983a3..ec01b8c36 100644
+--- a/rust/render/src/page_paint.rs
++++ b/rust/render/src/page_paint.rs
+@@ -254,7 +254,11 @@ impl<'a> PagePaint<'a> {
+             let mut transform = crate::geometry::Affine::IDENTITY;
+             let mut opacity = 1.;
+             let mut stack: Vec<(usize, crate::geometry::Affine, f64)> = Vec::new();
++            let mut hidden_until = 0;
+             for (index, command) in drawing.commands.iter().enumerate() {
++                if index < hidden_until {
++                    continue;
++                }
+                 while let Some(&(end, saved_t, saved_a)) = stack.last() {
+                     if end > index {
+                         break;
+@@ -278,6 +282,9 @@ impl<'a> PagePaint<'a> {
+                             };
+                             transform = next.then(transform);
+                         }
++                        crate::drawing::Effect::Opacity(_) if drawing.exits.unseen.binary_search(&index).is_ok() => {
++                            hidden_until = end as usize;
++                        }
+                         crate::drawing::Effect::Opacity(by) => {
+                             stack.push((end as usize, transform, opacity));
+                             opacity *= by;
+diff --git a/rust/render/tests/runtime.rs b/rust/render/tests/runtime.rs
+index b421681e2..67cc09910 100644
+--- a/rust/render/tests/runtime.rs
++++ b/rust/render/tests/runtime.rs
+@@ -3330,6 +3330,34 @@ HStack(spacing: 0) {
+     assert!((control.width - 400.).abs() < 1e-6, "control={control:?}");
+ }
+ 
++#[test]
++fn a_view_that_its_keyframes_still_hide_is_kept_for_its_exit_and_asks_for_no_pictures() {
++    use loom_runtime::page::{Page, Surface};
++    for (transition, kept) in [(".transition(\"|fade/1\")", true), ("", false)] {
++        let source = format!(r##"
++meta structuralAnimation = 0
++ZStack {{
++    ZStack {{
++        Rect().fill("#ff0000").frame(width: 10, height: 10)
++        Media("inside").frame(width: 10, height: 10)
++    }}.keyframes(opacity: [0, 1], duration: 1){transition}
++}}.frame(width: 64, height: 64)
++"##);
++        let bytes = compiled(&source);
++        let mut surface = Surface { viewport: Size { width: 64., height: 64. }, now: 1., ..Surface::default() };
++        let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut Room).unwrap();
++        for (now, hidden, expected) in [(1., kept, 0), (1.5, false, 1)] {
++            surface.now = now;
++            let shown = page.step(&[], &[], surface, &mut Room).unwrap();
++            let drawing = shown.display.drawing().unwrap();
++            assert_eq!(drawing.exits.unseen.len(), usize::from(hidden), "{transition} at {now}");
++            assert_eq!(drawing.exits.sources.iter().filter(|source| source.is_unseen).count(), usize::from(hidden));
++            let places = loom_render::page_paint::PagePaint::new(shown.session).presented_media_places(shown.layout, shown.display).unwrap();
++            assert_eq!(places.len(), expected, "{transition} at {now}");
++        }
++    }
++}
++
+ #[test]
+ fn a_search_field_draws_its_own_icons_when_the_theme_has_no_pictures() {
+     use loom_render::{
+diff --git a/rust/runtime/src/display/effects.rs b/rust/runtime/src/display/effects.rs
+index 77374ae33..5cfea2793 100644
+--- a/rust/runtime/src/display/effects.rs
++++ b/rust/runtime/src/display/effects.rs
+@@ -55,6 +55,7 @@ pub(crate) mod key {
+     pub const BODY: u16 = 153;
+     pub const JOINT: u16 = 159;
+     pub const PREVENTS_CAPTURE: u16 = 164;
++    pub const ROLL: u16 = 173;
+     pub const ALONG_PATH: u16 = 265;
+     pub const BACKFACE: u16 = 182;
+     pub const CUBE: u16 = 183;
+@@ -225,6 +226,7 @@ pub struct Effects {
+     pub glass: Option<super::GlassStyle>,
+     pub guarded: bool,
+     pub(crate) text_path: Option<Box<super::TextPath>>,
++    pub(crate) text_roll: Option<Box<super::text_roll::Spec>>,
+     pub(super) one_sided: bool,
+     pub(super) cube: Option<Box<super::cube::Cube>>,
+     pub(super) hides_turned_back: bool,
+@@ -822,6 +824,7 @@ impl Effects {
+                 | key::PHYSICS | key::BODY | key::JOINT
+                 | key::PREVENTS_CAPTURE
+                 | key::ALONG_PATH
++                | key::ROLL
+                 | key::BACKFACE
+                 | key::CUBE
+                 | key::ALPHA_MORPHOLOGY
+@@ -1089,6 +1092,9 @@ impl Effects {
+                 key::ALONG_PATH if matches!((kind, prop.value), (Kind::Text, Value::Record(_))) => {
+                     found.text_path = Some(Box::new(super::TextPath::read(&fields)?));
+                 }
++                key::ROLL if matches!((kind, prop.value), (Kind::Text, Value::Record(_))) => {
++                    found.text_roll = Some(Box::new(super::text_roll::Spec::read(&fields)?));
++                }
+                 key::PREVENTS_CAPTURE => found.guarded = value.truthy(),
+                 key::BACKFACE => found.one_sided = !value.truthy(),
+                 key::CUBE if matches!(prop.value, Value::Record(_)) => {
+diff --git a/rust/runtime/src/display/element_transition.rs b/rust/runtime/src/display/element_transition.rs
+index 236eec982..91b834023 100644
+--- a/rust/runtime/src/display/element_transition.rs
++++ b/rust/runtime/src/display/element_transition.rs
+@@ -1,6 +1,6 @@
+ mod exit_groups;
+-pub use exit_groups::{ExitGroups, Sample as ExitSample};
+-use super::{Grid, Stage, motion::FRAME};
++pub use exit_groups::{ExitGroups, Sample as ExitSample, Source as ExitSource};
++use super::{Grid, Stage, keyframes::Channel, motion::FRAME};
+ use crate::{
+     hashing::Map,
+     identity::InstanceId,
+@@ -133,6 +133,12 @@ impl PageLayout {
+         }
+     }
+ 
++    pub(super) fn returns_while_leaving(&self, e: u32) -> bool {
++        self.layout.tree.n(e).kind != Kind::Media
++            && (self.entrances.has_style(e) || self.leaves_alone(e))
++            && self.movers.channel_track(e, Channel::Opacity).is_some()
++    }
++
+     fn entrance_silenced(&self, e: u32) -> bool {
+         let mut at = self.layout.tree.n(e).parent;
+         while at != NIL {
+diff --git a/rust/runtime/src/display/element_transition/exit_groups.rs b/rust/runtime/src/display/element_transition/exit_groups.rs
+index 4cd2d02ae..8d3ca1ca0 100644
+--- a/rust/runtime/src/display/element_transition/exit_groups.rs
++++ b/rust/runtime/src/display/element_transition/exit_groups.rs
+@@ -40,6 +40,7 @@ struct Place {
+ 
+ pub struct Source {
+     pub scope: usize,
++    pub is_unseen: bool,
+     scale: Option<ExitScale>,
+     motion: Option<ExitMotion>,
+     host: Host,
+@@ -164,23 +165,31 @@ struct Active {
+     motion: Option<ExitMotion>,
+     parent: Host,
+     origin: [f64; 2],
+-    followers: Followers,
+ }
+ 
+ struct OrderedExit {
+     exit: HostedExit<Active>,
++    followers: Followers,
++    place: (usize, bool),
++    order: Order,
++}
++
++#[derive(Clone, Copy)]
++struct Order {
++    painted: usize,
+     parent: Host,
+     rank: usize,
+ }
+ 
+ #[derive(Default)]
+ pub struct ExitGroups {
++    pub unseen: Vec<usize>,
+     pub sources: Vec<Source>,
+     pub samples: Vec<Sample>,
+     pub skipped: Vec<(u64, u32)>,
+     active: Vec<OrderedExit>,
+     places: Vec<Place>,
+-    trails: Vec<Followers>,
++    orders: Vec<Order>,
+     taken: Vec<(u64, u32)>,
+     taken_parts: Vec<(u64, u32, Option<u32>)>,
+     screen: Option<(InstanceId, Size, Grid)>,
+@@ -464,7 +473,7 @@ impl ExitGroups {
+     ) {
+         self.samples.clear();
+         self.skipped.clear();
+-        self.trails.clear();
++        self.orders.clear();
+         let Some(stage) =
+             stage.filter(|s| s.time.is_finite() && !s.reduces_motion && page.root() != NIL)
+         else {
+@@ -495,6 +504,7 @@ impl ExitGroups {
+         for (_, _, arrival) in &mut self.taken_parts {
+             *arrival = None;
+         }
++        let known = self.active.len();
+         for source in self.memory.former.iter_mut().filter(|_| changed) {
+             if self.active.len() >= LIMIT
+                 || page.present(source.element, source.id)
+@@ -520,20 +530,16 @@ impl ExitGroups {
+                 motion: source.motion.take(),
+                 parent: source.parent,
+                 origin,
+-                followers: followers(&places, source),
+             };
+             if let Some(exit) = HostedExit::start(source.departure.as_ref().clone().during(page), data, now) {
+                 let parent = source.parent.filter(|_| !source.departure.sinks && !source.departure.lifts);
+-                let mut next = OrderedExit { exit, parent, rank: 0 };
+-                if let Some((owner, _)) = parent {
+-                    let rank = places.iter().take_while(|place| place.start < source.start)
+-                        .filter(|place| place.scope == source.scope && place.parent == owner).count();
+-                    next.rank = rank;
+-                    for slot in self.active.iter_mut().filter(|entry| entry.parent == parent && entry.rank > rank) {
+-                        std::mem::swap(slot, &mut next);
+-                    }
+-                }
+-                self.active.push(next);
++                let rank = parent.map_or(0, |(owner, _)| {
++                    let earlier = places.iter().take_while(|place| place.start < source.start);
++                    earlier.filter(|place| place.scope == source.scope && place.parent == owner).count()
++                });
++                let start = if source.departure.lifts { usize::MAX } else { source.start };
++                let order = Order { painted: self.active.len(), parent, rank };
++                self.active.push(OrderedExit { exit, followers: followers(&places, source), place: (start, true), order });
+                 self.taken.extend(page.matching.taker(source.element).map(|new| (source.id, new)));
+                 for &(_, matched) in &source.matched {
+                     if let Some(new) = page.matching.taker(matched)
+@@ -544,6 +550,13 @@ impl ExitGroups {
+                 }
+             }
+         }
++        if self.active.len() > known {
++            let mut painted: Vec<_> = self.active.iter().enumerate().map(|(at, entry)| (entry.place, entry.order.painted, at)).collect();
++            painted.sort_unstable();
++            for (painted, (_, _, at)) in painted.into_iter().enumerate() {
++                self.active[at].order.painted = painted;
++            }
++        }
+         self.active.retain_mut(|entry| {
+             let exit = &mut entry.exit;
+             let id = exit.id();
+@@ -582,7 +595,6 @@ impl ExitGroups {
+                             before: None,
+                             scope: None,
+                         });
+-                        self.trails.push(active.followers.clone());
+                     }
+                 },
+             ) && gone
+@@ -654,10 +666,15 @@ impl ExitGroups {
+                     open.clear();
+                     continue;
+                 }
+-                let fade = commands
+-                    .get(start..at)
+-                    .and_then(|steps| page.exit_fade(steps, now))
+-                    .map(|fade| (start..at, fade));
++                let is_unseen = self.unseen.binary_search(&start).is_ok();
++                let fade = if is_unseen {
++                    page.movers.channel_track(command.element, Channel::Opacity).map(ExitOpacity::unseen)
++                } else {
++                    commands.get(start..at).and_then(|steps| page.exit_fade(steps, now))
++                };
++                let fade = fade.map(|fade| (start..at, fade));
++                let hidden = is_unseen.then_some(command.element);
++                let command = commands.get(start + usize::from(is_unseen)).unwrap_or(command);
+                 let kept = open.iter().zip(chain.iter().rev()).take_while(|((element, _), owner)| element == *owner).count();
+                 open.truncate(kept);
+                 for (_, source) in &open {
+@@ -672,6 +689,7 @@ impl ExitGroups {
+                 for &element in chain.iter().rev().skip(kept) {
+                     let index = self.source(page, element, commands, (first, host), start..at, now);
+                     if let Some(source) = index.and_then(|index| self.sources.get_mut(index)) {
++                        source.is_unseen = hidden == Some(element);
+                         source.fades.extend(fade.clone());
+                         if let Some(matched) = page.matched_owner(command.element, source.element) {
+                             record_matched(&mut source.matched, start..at, matched);
+@@ -685,11 +703,21 @@ impl ExitGroups {
+             scope = next;
+         }
+         self.places.sort_by_key(|place| place.start);
+-        for (sample, trail) in self.samples.iter_mut().zip(&self.trails).filter(|(sample, _)| !sample.sinks) {
+-            let place = trail.iter().find_map(|&(element, id)| {
++        let mut active = self.active.iter_mut();
++        for sample in &mut self.samples {
++            let Some(entry) = active.find(|entry| entry.exit.id() == sample.id) else { break };
++            self.orders.push(entry.order);
++            if sample.sinks {
++                continue;
++            }
++            let place = entry.followers.iter().find_map(|&(element, id)| {
+                 self.places.iter().find(|place| place.host == sample.host && place.element == element && place.id == id)
+             });
+             (sample.before, sample.scope) = place.map(|place| (place.start, place.scope)).unzip();
++            entry.place = (sample.before.unwrap_or(usize::MAX), false);
++        }
++        if self.samples.len() > 1 {
++            arrange(&mut self.samples, &self.orders);
+         }
+         for &(id, new) in &self.taken {
+             let arrival = commands.iter().position(|command| command.element == new).unwrap_or(commands.len());
+@@ -729,7 +757,8 @@ impl ExitGroups {
+         let parent = page.layout.tree.host(element).map(|e| (e, page.identity(e).0));
+         let parent_origin = parent.map_or([0.; 2], |(parent, _)| page.content_origin(parent, true));
+         let frame = page.shown_frame(element);
+-        let steps = commands.get(range.clone())?;
++        let is_unseen = self.unseen.binary_search(&range.start).is_ok();
++        let steps = commands.get(range.start + usize::from(is_unseen)..range.end)?;
+         let motion = if let Some(placement) = page.exit_geometry(element, frame, steps, &departure) {
+             Some(ExitMotion::Geometry(placement))
+         } else if let Some(center) = page.movers.moving_center(element)
+@@ -743,6 +772,7 @@ impl ExitGroups {
+             scale: page.exit_scale(steps.first()?, element, now),
+             motion,
+             scope,
++            is_unseen: false,
+             host,
+             parent,
+             parent_origin,
+@@ -789,6 +819,28 @@ fn only_shifts(steps: &[Command]) -> bool {
+     (by.a, by.b, by.c, by.d) == (1., 0., 0., 1.) && (next.element != *element || !dresses)
+ }
+ 
++fn arrange(samples: &mut [Sample], orders: &[Order]) {
++    let place = |sample: &Sample| (sample.host, sample.scope, sample.before);
++    let mut order: Vec<_> = (0..samples.len()).filter(|&at| !samples[at].sinks).collect();
++    order.sort_by_key(|&at| (place(&samples[at]), orders[at].painted));
++    for siblings in order.chunk_by_mut(|&a, &b| place(&samples[a]) == place(&samples[b]) && orders[a].parent == orders[b].parent) {
++        siblings.sort_by_key(|&at| orders[at].rank);
++    }
++    let mut slots = order.clone();
++    slots.sort_by_key(|&at| (place(&samples[at]), at));
++    let mut from: Vec<_> = (0..samples.len()).collect();
++    for (slot, at) in slots.into_iter().zip(order) {
++        from[slot] = at;
++    }
++    for slot in 0..samples.len() {
++        let mut at = from[slot];
++        while at < slot {
++            at = from[at];
++        }
++        samples.swap(slot, at);
++    }
++}
++
+ fn followers(places: &[Place], source: &Source) -> Followers {
+     let after = places.iter().filter(|place| place.host == source.host.map(|(e, _)| e) && place.start >= source.end);
+     after.take(TRAIL).map(|place| (place.element, place.id)).collect()
+diff --git a/rust/runtime/src/display/image_fade.rs b/rust/runtime/src/display/image_fade.rs
+index 7f65e6c42..6c44bf181 100644
+--- a/rust/runtime/src/display/image_fade.rs
++++ b/rust/runtime/src/display/image_fade.rs
+@@ -120,7 +120,7 @@ impl PageLayout {
+     }
+ 
+     pub(crate) fn content_moving(&self) -> bool {
+-        self.text_morphing() || self.text_paths.moving || self.counters_moving() || self.step_scales.moving || !self.image_fades.changes.is_empty()
++        self.text_morphing() || self.text_paths.moving || self.text_rolls.moving || self.counters_moving() || self.step_scales.moving || !self.image_fades.changes.is_empty()
+     }
+ }
+ 
+diff --git a/rust/runtime/src/display/keyframes.rs b/rust/runtime/src/display/keyframes.rs
+index a97324629..6edb7f785 100644
+--- a/rust/runtime/src/display/keyframes.rs
++++ b/rust/runtime/src/display/keyframes.rs
+@@ -629,6 +629,10 @@ impl ExitOpacity {
+         (initial > 0.001).then_some(Self { track, initial })
+     }
+ 
++    pub(super) fn unseen(track: Playing) -> Self {
++        Self { track, initial: 1. }
++    }
++
+     fn value(track: &Playing, time: f64) -> Option<f64> {
+         Some(
+             track
+diff --git a/rust/runtime/src/display/list.rs b/rust/runtime/src/display/list.rs
+index a3121ffd3..16910f19b 100644
+--- a/rust/runtime/src/display/list.rs
++++ b/rust/runtime/src/display/list.rs
+@@ -506,6 +506,7 @@ impl PageLayout {
+         let ticks = self.text_morphs.tick(stage)
+             | self.counters.tick(stage)
+             | self.text_paths.tick(stage)
++            | (!self.native_loops && self.text_rolls.tick(stage))
+             | self.image_fades.tick(stage)
+             | self.step_scales.tick(&self.layout.tree, stage);
+         let flat = if skip_flat {
+diff --git a/rust/runtime/src/display/mod.rs b/rust/runtime/src/display/mod.rs
+index 3f3e2273b..45d539143 100644
+--- a/rust/runtime/src/display/mod.rs
++++ b/rust/runtime/src/display/mod.rs
+@@ -13,6 +13,9 @@ pub(crate) use text_morph::TextMorphs;
+ mod text_path;
+ pub use text_path::TextPath;
+ pub(crate) use text_path::TextPaths;
++mod text_roll;
++pub use text_roll::TextRoll;
++pub(crate) use text_roll::TextRolls;
+ mod fill_blur;
+ pub use fill_blur::FillBlur;
+ pub(crate) mod pointer_tilt;
+@@ -47,7 +50,7 @@ pub use flight::FlightGroup;
+ mod effects;
+ mod element_transition;
+ pub(crate) use element_transition::Entrances;
+-pub use element_transition::{Departure, ExitGroups, ExitSample};
++pub use element_transition::{Departure, ExitGroups, ExitSample, ExitSource};
+ pub use keyframes::ExitOpacity;
+ mod keyframes;
+ mod letters;
+diff --git a/rust/runtime/src/display/scene.rs b/rust/runtime/src/display/scene.rs
+index ed6f62176..a8b34beb8 100644
+--- a/rust/runtime/src/display/scene.rs
++++ b/rust/runtime/src/display/scene.rs
+@@ -282,6 +282,11 @@ impl Scene {
+             .map_or([0.; 2], |index| self.turn_origins[index].1)
+     }
+ 
++    fn cut(&mut self, at: usize) {
++        self.commands.truncate(at);
++        self.exits.unseen.truncate(self.exits.unseen.partition_point(|&start| start < at));
++    }
++
+     fn clear(&mut self) {
+         self.timer_wall = None;
+         self.swaps.clear();
+@@ -290,6 +295,7 @@ impl Scene {
+         self.turn_origins.clear();
+         self.commands.clear();
+         self.entering_media.clear();
++        self.exits.unseen.clear();
+         self.front = 0;
+         self.scrubbers.clear();
+         self.icons.clear();
+@@ -544,7 +550,7 @@ impl Pen<'_> {
+                 && !matches!(self.into.commands[at as usize], Command { step: Step::Group { effect: Effect::Clip(_), .. }, element, .. }
+                     if self.into.exits.leaves_from(element))
+             {
+-                self.into.commands.truncate(at as usize);
++                self.into.cut(at as usize);
+             }
+         }
+     }
+@@ -1650,6 +1656,11 @@ impl Traversal<'_> {
+         }
+         let effects = owned_effects.as_deref().or_else(|| self.effects.get(&e).map(Arc::as_ref));
+         let leaf = leaf || effects.is_some_and(|fx| fx.bends_below);
++        let is_matchable = entrance.is_some() && self.matching.matches_views;
++        let returns = unseen && !is_matchable && scope.stage.is_some() && self.returns_while_leaving(e);
++        if returns {
++            paint.opacity = entrance.map_or(1., |p| p.opacity);
++        }
+         if !transparent && (paint.opacity <= UNSEEN || side == Some(None) || effects.is_some_and(|fx| self.shows_back(e, fx))) {
+             let enters = !unseen && entrance.is_some();
+             let is_awaited = kind != Kind::Scene3D && self.matching.matches_views && !effects.is_some_and(|fx| self.shows_back(e, fx));
+@@ -1681,6 +1692,10 @@ impl Traversal<'_> {
+         }
+         let above = into.open.len();
+         let mut pen = Pen { element: e, instance: self.instance_of(e), unseen: false, into };
++        if returns {
++            pen.into.exits.unseen.push(pen.into.commands.len());
++            pen.open(Effect::Opacity(0.));
++        }
+         let swap = self.open_swap(e, scope, frame, &mut pen);
+         let row_flight = if transforms && !self.row_flights.is_empty() {
+             self.row_flight(e)
+@@ -2134,7 +2149,7 @@ impl Traversal<'_> {
+         }
+         if pen.into.commands.len() == first { pen.into.turn_origins.truncate(first_turn); }
+         if is_flat {
+-            pen.into.commands.truncate(first);
++            pen.into.cut(first);
+             pen.into.glass_groups.truncate(first_group);
+             pen.into.glass.truncate(first_glass);
+             pen.into.tabs.retain(|tab| (tab.command as usize) < first);
+diff --git a/rust/runtime/src/display/text_roll.rs b/rust/runtime/src/display/text_roll.rs
+new file mode 100644
+index 000000000..81d8c69b9
+--- /dev/null
++++ b/rust/runtime/src/display/text_roll.rs
+@@ -0,0 +1,148 @@
++use super::{Stage, effects::Fields, timing::timing};
++use crate::{hashing::Map, layout::page::PageLayout, values::Result};
++use loom_motion::{Timing, TimingCurve};
++
++#[derive(Clone, Debug, PartialEq)]
++pub(crate) struct Spec {
++    pending: bool,
++    at: f64,
++    duration: f64,
++    delay: f64,
++    turns: u32,
++    curve: Timing,
++}
++
++impl Spec {
++    pub(super) fn read(fields: &Fields<'_>) -> Result<Self> {
++        let known = |name| Ok(fields.input(name)?.double().filter(|v| v.is_finite()));
++        let number = |name, usual: f64, most| known(name).map(|v| v.unwrap_or(usual).clamp(0., most));
++        Ok(Self {
++            pending: fields.input("pending")?.truthy(),
++            at: number("at", 0., f64::MAX)?,
++            duration: number("duration", 0.42, 10.)?,
++            delay: number("delay", 0., 10.)?,
++            turns: number("turns", 2., 5.)? as u32,
++            curve: fields
++                .find("curve")?
++                .and_then(|curve| timing(fields.values, curve))
++                .unwrap_or(Timing::Bezier([0.25, 0., 0.2, 1.])),
++        })
++    }
++}
++
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct TextRoll {
++    pub turns: u32,
++    pub at: Option<f64>,
++    pub progress: f64,
++}
++
++struct Run {
++    start: f64,
++    duration: f64,
++    curve: TimingCurve,
++}
++
++#[derive(Default)]
++struct Track {
++    spec: Option<Spec>,
++    played: f64,
++    run: Option<Run>,
++    shown: Option<TextRoll>,
++}
++
++impl Track {
++    fn at(&mut self, now: f64, media_offset: f64) -> Option<TextRoll> {
++        let Some(spec) = self.spec.as_ref().filter(|spec| !spec.pending && spec.at > 0.) else {
++            self.run = None;
++            let pending = self.spec.as_ref().filter(|spec| spec.pending)?;
++            return Some(TextRoll { turns: pending.turns, at: None, progress: 0. });
++        };
++        if spec.at != self.played {
++            self.played = spec.at;
++            let start = spec.at + spec.delay;
++            self.run = (start + spec.duration > now + media_offset).then(|| Run {
++                start: start - media_offset,
++                duration: spec.duration,
++                curve: TimingCurve::new(spec.curve.control_points()),
++            });
++        }
++        let run = self.run.as_ref().filter(|run| now < run.start + run.duration)?;
++        let progress = if now < run.start { 0. } else { run.curve.value((now - run.start) / run.duration) };
++        Some(TextRoll { turns: spec.turns, at: Some(spec.at), progress })
++    }
++}
++
++#[derive(Default)]
++pub(crate) struct TextRolls {
++    tracks: Map<u32, Track>,
++    pub(super) moving: bool,
++}
++
++impl TextRolls {
++    pub(crate) fn update(&mut self, element: u32, spec: Option<&Spec>) {
++        if spec.is_some() {
++            self.tracks.entry(element).or_default().spec = spec.cloned();
++        } else if let Some(track) = self.tracks.get_mut(&element) {
++            track.spec = None;
++        }
++    }
++
++    pub(crate) fn forget(&mut self, element: u32) {
++        if !self.tracks.is_empty() {
++            self.tracks.remove(&element);
++        }
++    }
++
++    pub(super) fn tick(&mut self, stage: Stage) -> bool {
++        let mut changed = false;
++        self.moving = false;
++        for track in self.tracks.values_mut() {
++            let shown = track.at(stage.time, stage.media_offset);
++            changed |= shown != track.shown;
++            self.moving |= shown.is_some_and(|roll| roll.at.is_some());
++            track.shown = shown;
++        }
++        changed
++    }
++}
++
++impl PageLayout {
++    pub fn text_roll(&self, element: u32) -> Option<TextRoll> {
++        self.text_rolls.tracks.get(&element)?.shown
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn spec(at: f64, delay: f64, pending: bool) -> Spec {
++        Spec { pending, at, duration: 2., delay, turns: 2, curve: Timing::LINEAR }
++    }
++
++    #[test]
++    fn a_roll_waits_for_its_delay_and_plays_each_start_once() {
++        let mut rolls = TextRolls::default();
++        let mut shown = |spec: Option<Spec>, now: f64, media_offset: f64| {
++            rolls.update(3, spec.as_ref());
++            let changed = rolls.tick(Stage { media_offset, ..Stage::at(now) });
++            (rolls.tracks[&3].shown.map(|roll| (roll.at, roll.progress)), changed, rolls.moving)
++        };
++        let first = Some(spec(10., 1., false));
++        assert_eq!(shown(first.clone(), 10., 0.), (Some((Some(10.), 0.)), true, true));
++        assert_eq!(shown(first.clone(), 11., 0.), (Some((Some(10.), 0.)), false, true));
++        assert_eq!(shown(first.clone(), 11.5, 0.), (Some((Some(10.), 0.25)), true, true));
++        assert_eq!(shown(first.clone(), 13., 0.), (None, true, false));
++        assert_eq!(shown(Some(spec(10., 0., true)), 13., 0.), (Some((None, 0.)), true, false));
++        assert_eq!(shown(first.clone(), 11.5, 0.), (None, true, false));
++        assert_eq!(shown(Some(spec(14., 0., false)), 15., 0.), (Some((Some(14.), 0.5)), true, true));
++        assert_eq!(shown(None, 15., 0.), (None, true, false));
++        assert_eq!(shown(Some(spec(14., 0., false)), 15., 0.), (None, false, false));
++        assert_eq!(shown(Some(spec(5., 0., false)), 15., 0.), (None, false, false));
++        assert_eq!(shown(Some(spec(0., 0., false)), 15., 0.), (None, false, false));
++        assert_eq!(shown(Some(spec(100., 0., false)), 1.5, 99.), (Some((Some(100.), 0.25)), true, true));
++        rolls.forget(3);
++        assert!(!rolls.tick(Stage::at(1.6)) && !rolls.moving);
++    }
++}
+diff --git a/rust/runtime/src/layout/page.rs b/rust/runtime/src/layout/page.rs
+index 84e2a7723..c6e4a9942 100644
+--- a/rust/runtime/src/layout/page.rs
++++ b/rust/runtime/src/layout/page.rs
+@@ -238,6 +238,7 @@ pub struct PageLayout {
+     pub(crate) image_fades: crate::display::ImageFades,
+     pub(crate) text_morphs: crate::display::TextMorphs,
+     pub(crate) text_paths: crate::display::TextPaths,
++    pub(crate) text_rolls: crate::display::TextRolls,
+     pub(crate) watched: Map<u32, crate::display::Watched>,
+     pub(crate) entrances: crate::display::Entrances,
+     pub(crate) pinned: Vec<(u32, Vec<super::window::PinnedRow>)>,
+@@ -324,6 +325,7 @@ impl Default for PageLayout {
+             image_fades: Default::default(),
+             text_morphs: Default::default(),
+             text_paths: Default::default(),
++            text_rolls: Default::default(),
+             watched: Default::default(),
+             entrances: Default::default(),
+             pinned: Vec::new(),
+@@ -1414,6 +1416,7 @@ impl PageLayout {
+                 self.effects.remove(&e);
+                 self.text_paths.update(e, None);
+             }
++            self.text_rolls.forget(e);
+             if has_segment_widths {
+                 self.segment_widths.remove(&e);
+             }
+@@ -1615,6 +1618,7 @@ impl PageLayout {
+         }
+         if kind == Kind::Text {
+             self.text_paths.update(e, next.effects.as_ref().and_then(|fx| fx.text_path.as_deref()));
++            self.text_rolls.update(e, next.effects.as_ref().and_then(|fx| fx.text_roll.as_deref()));
+             if next.has_text_morph
+                 && matches!(last(props, &[149]), Some(Value::String(key)) if session.values().string(key)? == "textMorph")
+             {
+diff --git a/rust/runtime/tests/display_keeps.rs b/rust/runtime/tests/display_keeps.rs
+index b04322ac6..82017219f 100644
+--- a/rust/runtime/tests/display_keeps.rs
++++ b/rust/runtime/tests/display_keeps.rs
+@@ -157,6 +157,32 @@ fn overlapping_exits_keep_sibling_order_without_moving_the_other_stack() {
+     assert_eq!(next, [first[0], added, first[2], first[3], first[1]]);
+ }
+ 
++#[test]
++fn views_that_leave_in_any_order_stay_in_the_order_they_were_painted_in() {
++    let bytes = page(include_str!("fixtures/display-exit-places.txt"));
++    for code in 0..256 {
++        let order = [0, 2, 4, 6].map(|shift| code >> shift & 3);
++        if (0..4).any(|view| !order.contains(&view)) {
++            continue;
++        }
++        let mut shown = Shown::open(&bytes);
++        shown.present(1.0);
++        let mut left = Vec::new();
++        for (step, view) in order.into_iter().enumerate() {
++            shown.session.step(&[Event::Handler("hide", &[Input::Int(view)])]).unwrap();
++            shown.present(1.1 + step as f64 * 0.1);
++            left.push(10. + view as f64);
++            left.sort_by(f64::total_cmp);
++            let samples = &shown.display.drawing().unwrap().exits.samples;
++            let painted: Vec<_> = samples.iter().map(|exit| exit.frame.width).collect();
++            let places: Vec<_> = samples.iter().map(|exit| exit.before.unwrap_or(usize::MAX)).collect();
++            let mut drawn: Vec<_> = places.into_iter().zip(painted).collect();
++            drawn.sort_by_key(|&(place, _)| place);
++            assert_eq!(drawn.into_iter().map(|(_, width)| width).collect::<Vec<_>>(), left, "{order:?}");
++        }
++    }
++}
++
+ #[test]
+ fn what_is_kept_is_what_would_be_written_anew() {
+     let bytes = page(PAGE);
+diff --git a/rust/runtime/tests/fixtures/display-exit-places.txt b/rust/runtime/tests/fixtures/display-exit-places.txt
+new file mode 100644
+index 000000000..d70320a0a
+--- /dev/null
++++ b/rust/runtime/tests/fixtures/display-exit-places.txt
+@@ -0,0 +1 @@
++4c4f4f4d0600090001610162016301640723666630303030077c666164652f310468696465137374727563747572616c416e696d6174696f6e01010800040102020203020402000901010001010101010201010303020000030006050100010302000003020605030200000304060503020000030606050104070401000005000706010001050007070100020500070801000305000e110004110005050a0003140b000314330005060013000001000f00012601000101110004110005050a0003160b000314330005060013000001030f00012601010104110004110005050a0003180b000314330005060013000001060f000126010201070200000108110004110005050a00031a0b0003143300050600130000010a0f0001260103010b0200020a0003500b000350040205090c0d01070100000800030000
