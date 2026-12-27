@@ -1,9 +1,9 @@
-test "a view leaves inside a container that is see-through, small, turned or blurred" {
+test "views leave inside containers with a look of their own" {
     advance(100)
     handle("hide")
     advance(16)
     advance(100)
     advance(100)
     advance(100)
-    advance(200)
+    advance(300)
 }
