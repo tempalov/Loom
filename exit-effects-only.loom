@@ -41,7 +41,7 @@ ZStack(alignment: .topLeading) {
         if shown {
             Rect().background("#ff6030").frame(width: 50, height: 50).offset(x: 10, y: 10).transition("|shrink@0.4/0.4/linear")
         }
-    }.frame(width: 80, height: 80).alphaMorphology(3).margin(leading: 140, top: 270)
+    }.frame(width: 80, height: 80).alphaMorphology(radius: 3, blur: 1, threshold: 0.8, softness: 0.4, color: "#ffff60").margin(leading: 140, top: 270)
     ZStack(alignment: .topLeading) {
         if shown {
             Rect().background("#ff6030").frame(width: 50, height: 50).offset(x: 10, y: 10).transition("|fade/0.4/linear")
