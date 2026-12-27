@@ -7,6 +7,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("loom", type=Path); ap.add_argument("telegram", type=Path); ap.add_argument("base", type=Path)
 ap.add_argument("swift", type=Path); ap.add_argument("session", type=Path); ap.add_argument("native", type=Path)
 ap.add_argument("pages"); ap.add_argument("--catalog"); ap.add_argument("--stage", default="all"); ap.add_argument("--keep", type=int, default=6)
+ap.add_argument("--dump", default="")
 ap.add_argument("--timeout", default="1500")
 args = ap.parse_args()
 for n in ("loom", "telegram", "base", "swift", "session", "native"): setattr(args, n, getattr(args, n).resolve())
@@ -18,7 +19,8 @@ if args.stage in ("all", "prepare"):
     base.mkdir(parents=True, exist_ok=True)
     found = corpus.telegram(args.telegram, base / "telegram"); rows = []
     for i, name in enumerate(names):
-        path = next(p for p in found if p.name == name + ".loom")
+        path = next((p for p in found if p.name == name + ".loom"), None)
+        if path is None: print(name, "not in the corpus"); continue
         env = dict(os.environ, LOOM_PROOF_PROFILE=str(base / "telegram/profile")); bundle = base / "bundles" / str(i)
         row = dict(page=str(path), bundle=str(bundle), recorded=False, same=False)
         try:
@@ -52,6 +54,8 @@ def compare(left, right, steps, scale, sizes, signature=b"LPX1"):
         if (w, h) != (rw, rh):
             first = first or dict(status="different", step=step, swiftSize=(w, h), rustSize=(rw, rh)); continue
         varied += a.count(a[:4]) != w * h
+        if args.dump and scale == 1 and int(args.dump.split("-")[0]) <= step <= int(args.dump.split("-")[1]):
+            for side, data in (("swift", a), ("rust", b)): png(base / f"pictures/dump-{compare.name}-{scale}x-{step:04}-{side}.png", w, h, data)
         if a == b: continue
         x0, y0, x1, y1, count, most, at = w, h, -1, -1, 0, 0, None
         for y in range(h):
@@ -78,7 +82,20 @@ def compare(left, right, steps, scale, sizes, signature=b"LPX1"):
 pixels.compare = compare; (base / "pictures").mkdir(exist_ok=True)
 if not args.catalog:
     import theme_names, zlib as z
-    catalog = base / "catalog"; wanted = sorted(theme_names.requested(manifest)); print("stand-in pictures:", wanted, flush=True)
+    catalog = base / "catalog"; wanted = set(theme_names.requested(manifest))
+    import gzip, re
+    for row in map(json.loads, manifest.read_text().splitlines()):
+        p = Path(row["bundle"]); q = p.parent.parent / "projection" / p.name / "steps.gz"
+        if q.is_file():
+            data = gzip.decompress(q.read_bytes())
+            for key in {m.decode() for m in re.findall(rb"(?<![\w-])(p\w+-\w+)-[nd](?![\w-])", data)}: wanted |= {f"avatarPattern:{mode}:300:{key}" for mode in "nd"}
+    try:
+        import picture_requests
+        for row in map(json.loads, manifest.read_text().splitlines()):
+            if row["recorded"]:
+                asked = picture_requests.page_requests(row, base); wanted |= {r["name"] for r in asked["requests"]}.union(asked["inline"])
+    except Exception as e: print("picture_requests:", repr(e), flush=True)
+    wanted = sorted(w for w in wanted if len(w.encode()) < 120); print("stand-in pictures:", wanted, flush=True)
     for mode in ("day", "night"):
         (catalog / mode).mkdir(parents=True, exist_ok=True)
         for name in wanted:
