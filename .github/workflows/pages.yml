@@ -13,7 +13,11 @@ env:
   PAGES: qr.studio,instantPage.article,avatar.constructor
 jobs:
   pages:
-    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 330
     steps:
       - uses: actions/checkout@v4
@@ -34,8 +38,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             out/gpui
-          key: gpui-${{ github.run_id }}
-          restore-keys: gpui-
+          key: gpui-${{ matrix.os }}-${{ github.run_id }}
+          restore-keys: gpui-${{ matrix.os }}-
       - name: Rust
         run: |
           out=$PWD/out; mkdir -p "$out/lib"; cd tg/packages/Loom
@@ -56,7 +60,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: pages
+          name: pages-${{ matrix.os }}
           path: |
             out/pages.log
             out/proof/pictures

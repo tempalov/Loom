@@ -76,6 +76,20 @@ def compare(left, right, steps, scale, sizes, signature=b"LPX1"):
     if unbound: result["unboundMedia"] = sorted(unbound)
     return result
 pixels.compare = compare; (base / "pictures").mkdir(exist_ok=True)
+if not args.catalog:
+    import theme_names, zlib as z
+    catalog = base / "catalog"; wanted = sorted(theme_names.requested(manifest)); print("stand-in pictures:", wanted, flush=True)
+    for mode in ("day", "night"):
+        (catalog / mode).mkdir(parents=True, exist_ok=True)
+        for name in wanted:
+            seed = z.crc32((mode + name).encode()); side = 48; data = bytearray()
+            for y in range(side):
+                for x in range(side):
+                    d = ((x - 23.5) ** 2 + (y - 23.5) ** 2) ** .5; a = max(0, min(1, 21.5 - d)) * (1 if d > 9 else .55)
+                    c = [(seed >> k & 255) * (.5 + x / 96) for k in (0, 8, 16)]
+                    data += bytes([int(v * a) for v in c] + [int(255 * a)])
+            (catalog / mode / name.encode().hex()).write_bytes(struct.pack("<4sIId", b"LPIB", side, side, 2.0) + data)
+    args.catalog = catalog
 if args.catalog: os.environ["LOOM_PROOF_PICTURE_CATALOG"] = str(Path(args.catalog).resolve())
 for row in map(json.loads, manifest.read_text().splitlines()):
     compare.name = Path(row["page"]).stem
