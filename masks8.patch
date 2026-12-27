@@ -1,8 +1,132 @@
+diff --git a/rust/bridge/src/mac_display/leaving.rs b/rust/bridge/src/mac_display/leaving.rs
+index 0dfad843e..c17830c4b 100644
+--- a/rust/bridge/src/mac_display/leaving.rs
++++ b/rust/bridge/src/mac_display/leaving.rs
+@@ -1,6 +1,6 @@
+ use super::{Node, Planes, ROOTS, Style, Tree, UPPER_ROOT, is_root, tree::Place};
+ use loom_motion::element_transition::Pose;
+-use loom_runtime::display::{Affine, Effect, ExitSample, Scene, Step};
++use loom_runtime::display::{Affine, Effect, ExitSample, MaskKind, Scene, Step};
+ use loom_runtime::hashing::Map;
+ use loom_runtime::model::Frame;
+ use std::{collections::HashSet, ops::Range};
+@@ -12,9 +12,20 @@ const TURN: u32 = 6;
+ #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+ enum Spot {
+     End(u32),
++    Masked,
+     Before,
+ }
+ 
++impl Spot {
++    fn order(self) -> u8 {
++        match self {
++            Self::End(_) => 0,
++            Self::Masked => 1,
++            Self::Before => 2,
++        }
++    }
++}
++
+ struct Part {
+     plane: usize,
+     around: Affine,
+@@ -60,16 +71,20 @@ fn spot(sample: &ExitSample, scene: &Scene, spaces: &[Space]) -> (usize, Spot, A
+     let body = &scene.commands[..scene.body()];
+     let host = sample.host.and_then(|host| {
+         body.iter().enumerate().rev().find_map(|(at, command)| match command.step {
+-            Step::Group { effect: Effect::Clip(_) | Effect::Opacity(_) | Effect::Blur(_) | Effect::Transform(_), end } if command.element == host => {
+-                Some((at, end as usize, command.instance))
++            Step::Group { effect: Effect::Mask { kind: MaskKind::Content, stencil, .. }, end } if command.element == host => {
++                Some((at, end as usize, command.instance, (stencil < end).then_some(stencil as usize)))
++            }
++            Step::Group { effect: Effect::Clip(_) | Effect::Opacity(_) | Effect::Blur(_) | Effect::Transform(_) | Effect::Mask { .. }, end } if command.element == host => {
++                Some((at, end as usize, command.instance, None))
+             }
+             _ => None,
+         })
+     });
+     match host {
++        Some((at, _, _, Some(stencil))) if !sample.sinks || at + 1 == stencil => (stencil, Spot::Masked, inside(stencil)),
+         Some((at, ..)) if sample.sinks => (at + 1, Spot::Before, inside(at + 1)),
+         None if sample.sinks => (0, Spot::Before, inside(0)),
+-        Some((at, end, instance)) => (end, Spot::End(instance), space(spaces, |range| range.start <= at && end <= range.end)),
++        Some((at, end, instance, _)) => (end, Spot::End(instance), space(spaces, |range| range.start <= at && end <= range.end)),
+         None => (body.len(), Spot::Before, inside(body.len())),
+     }
+ }
+@@ -138,7 +153,7 @@ impl<'a> Leaving<'a> {
+                 (!parts.is_empty()).then_some(Leaf { at, spot, space, sample, entered, parts })
+             })
+             .collect();
+-        leaves.sort_by_key(|leaf| (leaf.at, leaf.spot == Spot::Before));
++        leaves.sort_by_key(|leaf| (leaf.at, leaf.spot.order()));
+         Self { leaves, next: 0 }
+     }
+ 
+@@ -157,7 +172,7 @@ impl<'a> Leaving<'a> {
+         reserve: &mut impl FnMut(u64, u32) -> Option<(Place, u64)>,
+         stencils: &std::collections::HashMap<usize, usize>,
+     ) -> Option<()> {
+-        while let Some(leaf) = self.leaves.get_mut(self.next).filter(|leaf| leaf.at <= at && (has_closed || leaf.spot != Spot::Before)) {
++        while let Some(leaf) = self.leaves.get_mut(self.next).filter(|leaf| leaf.at <= at && (has_closed || leaf.spot.order() == 0)) {
+             self.next += 1;
+             let ends = |instance: u32| {
+                 let same = |group: &(usize, usize, usize)| tree.nodes.get(group.1).is_some_and(|(_, node)| node.instance == instance);
+@@ -165,7 +180,7 @@ impl<'a> Leaving<'a> {
+             };
+             let inside = match leaf.spot {
+                 Spot::End(instance) => ends(instance),
+-                Spot::Before => None,
++                Spot::Masked | Spot::Before => None,
+             };
+             let depth = inside.unwrap_or(groups.len() - 1);
+             let &(_, around, plane) = groups.get(depth)?;
+@@ -198,7 +213,7 @@ impl<'a> Leaving<'a> {
+                 let (place, id) = reserve(leaf.sample.id | OWN, kind + 6)?;
+                 tree.add(id, Node { instance: u32::MAX, style, ..Node::default() }, place);
+                 tree.push_child(parent, id)?;
+-                if stencils.get(&parent).is_some_and(|&start| at < start) {
++                if stencils.get(&parent).is_some_and(|&start| at < start || at == start && leaf.spot != Spot::Before) {
+                     tree.nodes[parent].1.style.args[0] += 1.;
+                 }
+                 part.holder = Some(tree.nodes.len() - 1);
+diff --git a/rust/bridge/src/mac_display/leaving_tests.rs b/rust/bridge/src/mac_display/leaving_tests.rs
+index 4dc572dd7..92a53f577 100644
+--- a/rust/bridge/src/mac_display/leaving_tests.rs
++++ b/rust/bridge/src/mac_display/leaving_tests.rs
+@@ -152,6 +152,26 @@ fn a_view_that_leaves_stays_inside_the_clip_of_its_parent() {
+     assert!(before.len() > 2);
+ }
+ 
++#[test]
++fn a_view_that_leaves_stays_under_the_mask_of_its_parent() {
++    let (other, mask) = (red("33"), format!("mask {{ {} }}", red("66")));
++    for mask in [r#"mask("circle")"#, r#"mask("shimmer")"#, &mask] {
++        for (before, after) in [("", ""), (&*other, ""), ("", &*other)] {
++            let shown = page(&format!(r#"ZStack {{ {before} if shown {{ {}.transition("|fade/1/linear") }} {after} }}.frame(width: 60, height: 60).{mask}"#, red("ff")));
++            let path = shown.path(shown.colored(1.)[0]);
++            shown.set(1., false);
++            shown.at(1.5);
++            let [(holder, _)] = shown.holders().try_into().ok().unwrap();
++            assert_eq!(shown.path(holder)[1..], path[1..], "{mask} {before} {after}");
++            let around = shown.tree(|node, _| node(path[1]));
++            if around.style.kind == 19 {
++                let content = &around.children[..around.style.args[0] as usize];
++                assert!(content.contains(&holder) && content.len() + 1 == around.children.len(), "{before} {after} {content:?}");
++            }
++        }
++    }
++}
++
+ #[test]
+ fn a_view_that_leaves_above_the_native_views_stays_above_them() {
+     let shown = page(&format!(r#"ZStack {{ {} if shown {{ ZStack {{ {} }}.aboveNatives().transition("|fade/1/linear") }} }}"#, red("33"), red("ff")));
 diff --git a/rust/render/exit_groups.rs b/rust/render/exit_groups.rs
-index 8c791e486..9c7420f5a 100644
+index 734868aac..dae200e64 100644
 --- a/rust/render/exit_groups.rs
 +++ b/rust/render/exit_groups.rs
-@@ -484,25 +484,45 @@ pub(super) fn keep_settled(
+@@ -504,25 +504,45 @@ pub(super) fn keep_settled(
      }
      let count = || stage(|s| s.frame.items.len());
      let (start, base, before) = (count(), batch.lenses.len(), batch.sources.len());
@@ -63,7 +187,7 @@ index 8c791e486..9c7420f5a 100644
      batch.wholes.truncate(wholes);
      batch.waves.truncate(waves);
      batch.stops.truncate(stops);
-@@ -802,7 +822,7 @@ impl Groups {
+@@ -822,7 +842,7 @@ impl Groups {
                      }
                      let repositions = scales || geometry.is_some();
                      let seen = stage(|s| s.visible_clip(None)).filter(|_| repositions || batch.has_edge);
@@ -73,10 +197,10 @@ index 8c791e486..9c7420f5a 100644
                      }
                      let has_skipped = !scene.exits.skipped.is_empty()
 diff --git a/rust/render/page_tests.rs b/rust/render/page_tests.rs
-index f41ad5fd5..c2600fee8 100644
+index 737c27a77..de452d0e5 100644
 --- a/rust/render/page_tests.rs
 +++ b/rust/render/page_tests.rs
-@@ -1464,6 +1464,48 @@ fn a_view_leaves_inside_a_small_or_turned_container() {
+@@ -1622,6 +1622,48 @@ fn a_view_leaves_inside_a_small_or_turned_container() {
      near(leave([1., 90.], [1., 90.], [0.5, 0.]), small);
  }
  
@@ -109,7 +233,7 @@ index f41ad5fd5..c2600fee8 100644
 +        let scene = native.proof_scene(&snapshot).unwrap();
 +        capture.render(scene.revision(), Input::Runtime(scene.frame())).unwrap();
 +        let picture = capture.expose().unwrap();
-+        [2,  10,  30,  55,  62,  70].map(|x| picture.get_pixel(x, 10).0).map(|[r, g, b, _]| [r, g, b])
++        [2, 10, 30, 55, 62, 70].map(|x| picture.get_pixel(x, 10).0).map(|[r, g, b, _]| [r, g, b])
 +    };
 +    let near = |shown: [[u8; 3]; 6], expected: [[u8; 3]; 6]| {
 +        let mut colors = shown.as_flattened().iter().zip(expected.as_flattened());
@@ -126,10 +250,10 @@ index f41ad5fd5..c2600fee8 100644
  fn a_view_leaves_once_from_a_container_with_a_fill_and_a_clip() {
      use loom_render::runtime::{PageEvent, SlotId, StateInput};
 diff --git a/rust/render/scene_batch.rs b/rust/render/scene_batch.rs
-index d0a3a47e4..743c74148 100644
+index f7ea3e68f..c27cbe8c3 100644
 --- a/rust/render/scene_batch.rs
 +++ b/rust/render/scene_batch.rs
-@@ -1237,8 +1237,8 @@ impl Painter<'_> {
+@@ -1238,8 +1238,8 @@ impl Painter<'_> {
          if let Some([x, y]) = scene.exits.turned(own) {
              (batch.exit_space, batch.scroll_snap) = (moved(-x, -y).then(canvas.t), [0.; 2]);
          }
@@ -140,7 +264,7 @@ index d0a3a47e4..743c74148 100644
          } else {
              self.inner(batch, range.start, range.end, canvas)
          };
-@@ -1246,6 +1246,10 @@ impl Painter<'_> {
+@@ -1247,6 +1247,10 @@ impl Painter<'_> {
          result
      }
  
@@ -151,7 +275,7 @@ index d0a3a47e4..743c74148 100644
      fn projected(
          &mut self,
          batch: &mut Batch<'_>,
-@@ -1683,8 +1687,10 @@ impl Painter<'_> {
+@@ -1684,8 +1688,10 @@ impl Painter<'_> {
          operand: &MaskOperand,
          index: u32,
      ) -> Result<(), Error> {
@@ -162,7 +286,7 @@ index d0a3a47e4..743c74148 100644
                  && self
                      .layout
                      .is_none_or(|p| p.layout.tree.nodes.get(owner as usize).is_some_and(|n| n.kids.count == 0))
-@@ -1702,6 +1708,7 @@ impl Painter<'_> {
+@@ -1703,6 +1709,7 @@ impl Painter<'_> {
                      }
                  } else { asset.size };
                  let ink = if batch.depth == 0
@@ -170,7 +294,7 @@ index d0a3a47e4..743c74148 100644
                      && let [command] = self.scene.commands[body.clone()]
                      && command.element == owner
                      && self.layout.is_none_or(|p| p.is_bare_fill(owner))
-@@ -1730,13 +1737,13 @@ impl Painter<'_> {
+@@ -1731,13 +1738,13 @@ impl Painter<'_> {
              } else if let Some(fallback) = fallback {
                  kind = *fallback;
              } else {
@@ -186,7 +310,7 @@ index d0a3a47e4..743c74148 100644
              }
              (MaskKind::Content, _) => {
                  if stencil.is_empty() {
-@@ -1865,7 +1872,7 @@ impl Painter<'_> {
+@@ -1866,7 +1873,7 @@ impl Painter<'_> {
              (MaskKind::Image, _) => canvas.t.bounds(bounds),
              _ => {
                  let Some(shell) = kind.shell(bounds) else {
@@ -195,7 +319,7 @@ index d0a3a47e4..743c74148 100644
                  };
                  if still
                      && batch.depth == 0
-@@ -1888,7 +1895,9 @@ impl Painter<'_> {
+@@ -1889,7 +1896,9 @@ impl Painter<'_> {
          if grouped(batch, extent, false).is_none() {
              return Ok(());
          }
@@ -206,7 +330,7 @@ index d0a3a47e4..743c74148 100644
          host::loom_group_next();
          let ink = Canvas {
              alpha: 1.,
-@@ -2006,9 +2015,11 @@ impl Painter<'_> {
+@@ -2007,9 +2016,11 @@ impl Painter<'_> {
          Ok(())
      }
  
@@ -218,7 +342,7 @@ index d0a3a47e4..743c74148 100644
          body: std::ops::Range<usize>,
          canvas: Canvas,
          kind: MaskKind,
-@@ -2023,7 +2034,7 @@ impl Painter<'_> {
+@@ -2024,7 +2035,7 @@ impl Painter<'_> {
              .map(|(_, band)| *band)
              .or_else(|| operand.at(bounds.width, 0.));
          let (Some(band), true) = (band, canvas.t.straight()) else {
@@ -227,7 +351,7 @@ index d0a3a47e4..743c74148 100644
          };
          let scale = stage(|s| f64::from(s.scale)).max(1.);
          let mut area = Edges::frame(canvas.t.bounds(bounds));
-@@ -2045,6 +2056,12 @@ impl Painter<'_> {
+@@ -2046,6 +2057,12 @@ impl Painter<'_> {
              }
          }
          edges.push(area.right);
@@ -240,7 +364,7 @@ index d0a3a47e4..743c74148 100644
          for pair in edges.windows(2) {
              let [left, right] = [pair[0], pair[1]];
              let strip = Edges {
-@@ -2058,10 +2075,12 @@ impl Painter<'_> {
+@@ -2059,10 +2076,12 @@ impl Painter<'_> {
                  alpha: canvas.alpha * band.alpha(((left + right) / 2. - from) / by),
                  ..canvas
              };
@@ -255,7 +379,7 @@ index d0a3a47e4..743c74148 100644
      }
  
 diff --git a/rust/runtime/src/display/element_transition/exit_groups.rs b/rust/runtime/src/display/element_transition/exit_groups.rs
-index 60e7316ed..ba95f56c1 100644
+index dafad5ddf..67fc55e66 100644
 --- a/rust/runtime/src/display/element_transition/exit_groups.rs
 +++ b/rust/runtime/src/display/element_transition/exit_groups.rs
 @@ -1,6 +1,6 @@
@@ -266,7 +390,7 @@ index 60e7316ed..ba95f56c1 100644
      affine::Affine,
      keyframes::{Channel, ExitScale, Playing},
      motion::{ExitGeometry, Track},
-@@ -649,7 +649,7 @@ impl ExitGroups {
+@@ -694,7 +694,7 @@ impl ExitGroups {
          !self.active.is_empty()
      }
  
@@ -275,7 +399,7 @@ index 60e7316ed..ba95f56c1 100644
          let hosted = |host: Host| host.is_some_and(|(host, _)| host == element);
          self.sources.iter().any(|source| hosted(source.host) || hosted(source.parent))
              || self.samples.iter().any(|sample| sample.host == Some(element))
-@@ -1236,12 +1236,14 @@ struct Look {
+@@ -1291,12 +1291,14 @@ struct Look {
  }
  
  fn dressed(steps: &[Command]) -> Option<Look> {
@@ -294,7 +418,7 @@ index 60e7316ed..ba95f56c1 100644
      {
          match effect {
              Effect::Transform(by) if content == 0 => {
-@@ -1251,6 +1253,12 @@ fn dressed(steps: &[Command]) -> Option<Look> {
+@@ -1306,6 +1308,12 @@ fn dressed(steps: &[Command]) -> Option<Look> {
              Effect::Mix(_) | Effect::Project { .. } if is_turned => return None,
              Effect::Opacity(by) => (is_dressed, is_clear) = (true, is_clear && *by == 1.),
              Effect::Blur(_) => (is_dressed, is_clear) = (true, false),
@@ -307,7 +431,7 @@ index 60e7316ed..ba95f56c1 100644
              Effect::Clip(_) if is_dressed => (is_clipped, is_clear) = (true, false),
              _ => break,
          }
-@@ -1259,27 +1267,25 @@ fn dressed(steps: &[Command]) -> Option<Look> {
+@@ -1314,27 +1322,25 @@ fn dressed(steps: &[Command]) -> Option<Look> {
      if !is_dressed {
          return None;
      }
@@ -340,7 +464,7 @@ index 60e7316ed..ba95f56c1 100644
              return is_last.then_some(at + 1..end);
          }
          at = end;
-@@ -1289,7 +1295,7 @@ fn own_clip(steps: &[Command], mut at: usize) -> Option<Range<usize>> {
+@@ -1344,7 +1350,7 @@ fn own_clip(steps: &[Command], mut at: usize) -> Option<Range<usize>> {
  
  fn only_shifts(steps: &[Command]) -> bool {
      let [Command { step: Step::Group { effect: Effect::Transform(by), .. }, element, .. }, next, ..] = steps else { return false };
@@ -350,10 +474,10 @@ index 60e7316ed..ba95f56c1 100644
  }
  
 diff --git a/rust/runtime/src/display/scene.rs b/rust/runtime/src/display/scene.rs
-index dfdbe5a47..f5e404031 100644
+index 8f6df7d15..6bd8905ce 100644
 --- a/rust/runtime/src/display/scene.rs
 +++ b/rust/runtime/src/display/scene.rs
-@@ -741,7 +741,7 @@ impl Pen<'_> {
+@@ -774,7 +774,7 @@ impl Pen<'_> {
              }
              if now == at as usize + 1 {
                  if matches!(self.into.commands[at as usize],
@@ -362,7 +486,7 @@ index dfdbe5a47..f5e404031 100644
                      if self.into.exits.leaves_from(element))
                  {
                      self.into.breaks += 1;
-@@ -3246,7 +3246,9 @@ impl Traversal<'_> {
+@@ -3284,7 +3284,9 @@ impl Traversal<'_> {
          if let Step::Group { effect: Effect::Mask { stencil, .. }, .. } = &mut into.commands[group as usize].step {
              *stencil = now;
          }
@@ -373,3 +497,12 @@ index dfdbe5a47..f5e404031 100644
              into.depth += 1;
              for index in 0..self.layout.tree.children(mask).len() {
                  let child = self.layout.tree.children(mask)[index];
+@@ -3440,7 +3442,7 @@ impl PageLayout {
+         }
+         if fade.is_some() || paint.opacity != 1.0 {
+             pen.open(Effect::Opacity(paint.opacity));
+-        } else if blur <= 0. && pen.into.exits.dresses(e) {
++        } else if blur <= 0. && effects.is_none_or(|effects| effects.mask().is_none()) && pen.into.exits.dresses(e) {
+             pen.into.breaks += 1;
+             pen.open(Effect::Opacity(1.0));
+         }
