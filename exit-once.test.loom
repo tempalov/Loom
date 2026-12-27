@@ -1,4 +1,4 @@
-test "views leave inside containers that are masked" {
+test "views leave inside containers with a fill of their own" {
     advance(100)
     handle("hide")
     advance(16)
