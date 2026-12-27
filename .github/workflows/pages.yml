@@ -64,7 +64,7 @@ jobs:
         run: |
           out=$PWD/out; export LD_LIBRARY_PATH=$out/lib:$out/swiftlib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}; stage=all
           for n in before $(cd check; ls *.patch | sed 's/.patch//'); do
-            echo "=== $n"; python3 -B check/pages.py tg/packages/Loom tg "$out/proof" "$out/swift/release/loom-runtime-record" "$out/rust/release/examples/proof-session" "$out/px/$n" "$(cat check/pages)" --stage $stage --keep 2 2>&1 | grep -v "stand-in" | cut -c1-1500; stage=pixels
+            echo "=== $n"; python3 -B check/pages.py tg/packages/Loom tg "$out/proof" "$out/swift/release/loom-runtime-record" "$out/rust/release/examples/proof-session" "$out/px/$n" "$(cat check/pages)" --stage $stage --keep 2 --dump 0-24 2>&1 | grep -v "stand-in" | cut -c1-1500; stage=pixels
           done | tee "$out/pages.log"
       - name: Recordings
         if: always()

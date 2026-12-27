@@ -1,0 +1,85 @@
+diff --git a/rust/render/tests/runtime.rs b/rust/render/tests/runtime.rs
+index 523e88c12..582e6eb06 100644
+--- a/rust/render/tests/runtime.rs
++++ b/rust/render/tests/runtime.rs
+@@ -2739,6 +2739,38 @@ ZStack(alignment: .topLeading) {{
+     }
+ }
+ 
++#[test]
++fn a_view_that_leaves_while_it_grows_keeps_its_center_inside_moved_stacks() {
++    use loom_runtime::{page::{Page, Surface}, session::{Event, Input}};
++    for (inner, outer, center) in [
++        ("", "", [50., 40.]),
++        (".offset(x: 6, y: -4)", "", [56., 36.]),
++        (".offset(x: 6, y: -4)", ".offset(x: 8, y: 8)", [64., 44.]),
++    ] {
++        let source = format!(r##"
++meta structuralAnimation = 0
++state shown = true
++ZStack(alignment: .topLeading) {{
++    ZStack(alignment: .topLeading) {{
++        if shown {{
++            Rect().fill("#ff0000").frame(width: 20, height: 20).keyframes(scale: [0, 1], duration: 1).transition("|fade/1/linear")
++        }}
++    }}.frame(width: 40, height: 40){inner}.margin(leading: 40, top: 30)
++}}.frame(width: 100, height: 100){outer}
++"##);
++        let bytes = compiled(&source);
++        let mut surface = Surface { viewport: Size { width: 100., height: 100. }, now: 1., ..Surface::default() };
++        let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut Room).unwrap();
++        surface.now = 1.5;
++        page.step(&[], &[], surface, &mut Room).unwrap();
++        page.step(&[Event::Set(SlotId(0), Input::Bool(false))], &[], surface, &mut Room).unwrap();
++        surface.now = 1.75;
++        let shown = page.step(&[], &[], surface, &mut Room).unwrap();
++        let [sample] = &shown.display.drawing().unwrap().exits.samples[..] else { panic!("{inner} {outer}") };
++        assert_eq!(sample.zoom, Some((1.5, center)), "{inner} {outer}");
++    }
++}
++
+ #[test]
+ fn last_transitioning_element_keeps_its_follower_order_while_exiting() {
+     use loom_runtime::{
+diff --git a/rust/runtime/src/display/element_transition/exit_groups.rs b/rust/runtime/src/display/element_transition/exit_groups.rs
+index 3d6a5ddc5..c5c7bf36e 100644
+--- a/rust/runtime/src/display/element_transition/exit_groups.rs
++++ b/rust/runtime/src/display/element_transition/exit_groups.rs
+@@ -201,7 +201,7 @@ impl PageLayout {
+         !self.entrances.styles.is_empty() || self.structural_animation > 0. || self.animates
+     }
+ 
+-    fn exit_scale(&self, command: &Command, element: u32, time: f64) -> Option<ExitScale> {
++    fn exit_scale(&self, command: &Command, before: &[Command], element: u32, time: f64) -> Option<ExitScale> {
+         if self.movers.motions.is_empty() {
+             return None;
+         }
+@@ -232,12 +232,13 @@ impl PageLayout {
+             return None;
+         }
+         let node = self.layout.tree.n(element);
+-        let (frame, [x, y]) = (node.frame, self.content_origin(node.parent, true));
+-        let center = [
+-            t.tx + t.a * (x + frame.x + frame.width / 2.),
+-            t.ty + t.d * (y + frame.y + frame.height / 2.),
+-        ];
+-        ExitScale::capture(track, time, center)
++        let (frame, [x, y]) = (node.frame, self.content_origin(node.parent, false));
++        let center = Affine::moved(x + frame.x + frame.width / 2., y + frame.y + frame.height / 2.).then(t);
++        let center = before.iter().rev().fold(center, |center, outer| match outer.step {
++            Step::Group { effect: Effect::Transform(t), end } if end as usize > before.len() => center.then(t),
++            _ => center,
++        });
++        ExitScale::capture(track, time, [center.tx, center.ty])
+     }
+ 
+     fn exit_geometry(&self, element: u32, frame: Frame, commands: &[Command], departure: &Departure) -> Option<Box<ExitPlacement>> {
+@@ -847,7 +848,7 @@ impl ExitGroups {
+             None
+         };
+         self.sources.push(Source {
+-            scale: page.exit_scale(steps.first()?, element, now),
++            scale: page.exit_scale(steps.first()?, &commands[..range.start], element, now),
+             motion,
+             scope,
+             host,

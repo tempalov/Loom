@@ -1,9 +1,9 @@
 diff --git a/rust/render/exit_groups.rs b/rust/render/exit_groups.rs
-index 3af895699..a2d72d999 100644
+index 62452f0b2..1f9ac3fc3 100644
 --- a/rust/render/exit_groups.rs
 +++ b/rust/render/exit_groups.rs
-@@ -163,6 +163,45 @@ pub(super) fn walk(
-             scroll_snap: batch.scroll_snap, lenses, joined, id: source.id, items: start..end, skip, shadow_alphas, fades, matched, saved: None,
+@@ -239,6 +239,49 @@ pub(super) fn walk(
+             arrivals, skip, drops, shadow_alphas, fades, colors, matched, saved: None,
          });
      }
 +    for source in sources().filter(|source| source.is_unseen) {
@@ -20,9 +20,12 @@ index 3af895699..a2d72d999 100644
 +    let marks = || stage(|s| (s.frame.items.len(), s.frame.stops.len()));
 +    let ((start, stops), held) = (marks(), batch.sources.len());
 +    let (lenses, joined, skips) = (batch.lenses.len(), batch.joined.len(), batch.exit_skips.len());
++    let (waves, arrivals, whole) = (batch.waves.len(), batch.arrivals.len(), source.start..source.end);
 +    draw(batch, source.start + 1..source.end)?;
 +    let items = start..marks().0;
 +    batch.sources.push(Source {
++        waves: batch.waves.split_off(waves),
++        arrivals: batch.arrivals.split_off(arrivals).into_iter().map(|(_, at, child)| (at - start, child)).collect(),
 +        scroll_snap: batch.scroll_snap,
 +        shadow_alphas: batch.exit_shadows.split_off(&start).into_iter().map(|(at, alpha)| (at - start, alpha)).collect(),
 +        lenses: batch.lenses.split_off(lenses),
@@ -30,6 +33,7 @@ index 3af895699..a2d72d999 100644
 +        id: source.id,
 +        skip: batch.exit_skips.split_off(skips),
 +        fades: source.fades.iter().take(1).map(|(_, track)| (items.clone(), track.clone())).collect(),
++        colors: source.colors.iter().filter(|(span, _)| *span == whole).map(|(_, track)| (items.clone(), track.clone())).collect(),
 +        matched: source.matched.iter().take(1).map(|&(_, element)| (items.clone(), element)).collect(),
 +        items,
 +        saved: None,
@@ -48,7 +52,7 @@ index 3af895699..a2d72d999 100644
      Ok(())
  }
  
-@@ -261,12 +300,10 @@ impl Groups {
+@@ -343,12 +386,10 @@ impl Groups {
          {
              self.previous
                  .retain(|(src, _)| scene.exits.samples.iter().any(|s| s.id == src.id));
@@ -66,12 +70,12 @@ index 3af895699..a2d72d999 100644
              self.previous.clear();
          }
 diff --git a/rust/render/runtime_tests.rs b/rust/render/runtime_tests.rs
-index 65145f993..a8d264290 100644
+index 98625271a..3d3f98ecb 100644
 --- a/rust/render/runtime_tests.rs
 +++ b/rust/render/runtime_tests.rs
-@@ -1574,3 +1574,60 @@ fn picture_mask_tints_a_bare_fill_without_a_group_like_swift() {
-     resources.1 = Some(layout);
-     assert!(drawn(&resources, 0, bounds, 0., color, false).1 > 0);
+@@ -1656,3 +1656,60 @@ fn built_in_shader_fills_draw_without_a_document_picture() {
+     scene.shaders[0].instances = Some([].into());
+     assert!(paint(&scene).items().is_empty());
  }
 +
 +fn leaving_pixels(page: &str, steps: &[(f64, &[u32])], at: [u32; 2]) -> Vec<[u8; 4]> {
@@ -157,10 +161,10 @@ index ff94983a3..ec01b8c36 100644
                              stack.push((end as usize, transform, opacity));
                              opacity *= by;
 diff --git a/rust/render/tests/runtime.rs b/rust/render/tests/runtime.rs
-index b421681e2..67cc09910 100644
+index 523e88c12..3e77c8f87 100644
 --- a/rust/render/tests/runtime.rs
 +++ b/rust/render/tests/runtime.rs
-@@ -3330,6 +3330,34 @@ HStack(spacing: 0) {
+@@ -3492,6 +3492,34 @@ HStack(spacing: 0) {
      assert!((control.width - 400.).abs() < 1e-6, "control={control:?}");
  }
  
@@ -196,7 +200,7 @@ index b421681e2..67cc09910 100644
  fn a_search_field_draws_its_own_icons_when_the_theme_has_no_pictures() {
      use loom_render::{
 diff --git a/rust/runtime/src/display/element_transition.rs b/rust/runtime/src/display/element_transition.rs
-index 236eec982..91b834023 100644
+index 16be99ff4..393dfaf4f 100644
 --- a/rust/runtime/src/display/element_transition.rs
 +++ b/rust/runtime/src/display/element_transition.rs
 @@ -1,6 +1,6 @@
@@ -222,7 +226,7 @@ index 236eec982..91b834023 100644
          let mut at = self.layout.tree.n(e).parent;
          while at != NIL {
 diff --git a/rust/runtime/src/display/element_transition/exit_groups.rs b/rust/runtime/src/display/element_transition/exit_groups.rs
-index 4cd2d02ae..8d3ca1ca0 100644
+index 3d6a5ddc5..b2b70fc21 100644
 --- a/rust/runtime/src/display/element_transition/exit_groups.rs
 +++ b/rust/runtime/src/display/element_transition/exit_groups.rs
 @@ -40,6 +40,7 @@ struct Place {
@@ -233,26 +237,7 @@ index 4cd2d02ae..8d3ca1ca0 100644
      scale: Option<ExitScale>,
      motion: Option<ExitMotion>,
      host: Host,
-@@ -164,23 +165,31 @@ struct Active {
-     motion: Option<ExitMotion>,
-     parent: Host,
-     origin: [f64; 2],
--    followers: Followers,
- }
- 
- struct OrderedExit {
-     exit: HostedExit<Active>,
-+    followers: Followers,
-+    place: (usize, bool),
-+    order: Order,
-+}
-+
-+#[derive(Clone, Copy)]
-+struct Order {
-+    painted: usize,
-     parent: Host,
-     rank: usize,
- }
+@@ -178,6 +179,7 @@ struct OrderedExit {
  
  #[derive(Default)]
  pub struct ExitGroups {
@@ -260,81 +245,7 @@ index 4cd2d02ae..8d3ca1ca0 100644
      pub sources: Vec<Source>,
      pub samples: Vec<Sample>,
      pub skipped: Vec<(u64, u32)>,
-     active: Vec<OrderedExit>,
-     places: Vec<Place>,
--    trails: Vec<Followers>,
-+    orders: Vec<Order>,
-     taken: Vec<(u64, u32)>,
-     taken_parts: Vec<(u64, u32, Option<u32>)>,
-     screen: Option<(InstanceId, Size, Grid)>,
-@@ -464,7 +473,7 @@ impl ExitGroups {
-     ) {
-         self.samples.clear();
-         self.skipped.clear();
--        self.trails.clear();
-+        self.orders.clear();
-         let Some(stage) =
-             stage.filter(|s| s.time.is_finite() && !s.reduces_motion && page.root() != NIL)
-         else {
-@@ -495,6 +504,7 @@ impl ExitGroups {
-         for (_, _, arrival) in &mut self.taken_parts {
-             *arrival = None;
-         }
-+        let known = self.active.len();
-         for source in self.memory.former.iter_mut().filter(|_| changed) {
-             if self.active.len() >= LIMIT
-                 || page.present(source.element, source.id)
-@@ -520,20 +530,16 @@ impl ExitGroups {
-                 motion: source.motion.take(),
-                 parent: source.parent,
-                 origin,
--                followers: followers(&places, source),
-             };
-             if let Some(exit) = HostedExit::start(source.departure.as_ref().clone().during(page), data, now) {
-                 let parent = source.parent.filter(|_| !source.departure.sinks && !source.departure.lifts);
--                let mut next = OrderedExit { exit, parent, rank: 0 };
--                if let Some((owner, _)) = parent {
--                    let rank = places.iter().take_while(|place| place.start < source.start)
--                        .filter(|place| place.scope == source.scope && place.parent == owner).count();
--                    next.rank = rank;
--                    for slot in self.active.iter_mut().filter(|entry| entry.parent == parent && entry.rank > rank) {
--                        std::mem::swap(slot, &mut next);
--                    }
--                }
--                self.active.push(next);
-+                let rank = parent.map_or(0, |(owner, _)| {
-+                    let earlier = places.iter().take_while(|place| place.start < source.start);
-+                    earlier.filter(|place| place.scope == source.scope && place.parent == owner).count()
-+                });
-+                let start = if source.departure.lifts { usize::MAX } else { source.start };
-+                let order = Order { painted: self.active.len(), parent, rank };
-+                self.active.push(OrderedExit { exit, followers: followers(&places, source), place: (start, true), order });
-                 self.taken.extend(page.matching.taker(source.element).map(|new| (source.id, new)));
-                 for &(_, matched) in &source.matched {
-                     if let Some(new) = page.matching.taker(matched)
-@@ -544,6 +550,13 @@ impl ExitGroups {
-                 }
-             }
-         }
-+        if self.active.len() > known {
-+            let mut painted: Vec<_> = self.active.iter().enumerate().map(|(at, entry)| (entry.place, entry.order.painted, at)).collect();
-+            painted.sort_unstable();
-+            for (painted, (_, _, at)) in painted.into_iter().enumerate() {
-+                self.active[at].order.painted = painted;
-+            }
-+        }
-         self.active.retain_mut(|entry| {
-             let exit = &mut entry.exit;
-             let id = exit.id();
-@@ -582,7 +595,6 @@ impl ExitGroups {
-                             before: None,
-                             scope: None,
-                         });
--                        self.trails.push(active.followers.clone());
-                     }
-                 },
-             ) && gone
-@@ -654,10 +666,15 @@ impl ExitGroups {
+@@ -737,10 +739,15 @@ impl ExitGroups {
                      open.clear();
                      continue;
                  }
@@ -351,52 +262,37 @@ index 4cd2d02ae..8d3ca1ca0 100644
 +                let fade = fade.map(|fade| (start..at, fade));
 +                let hidden = is_unseen.then_some(command.element);
 +                let command = commands.get(start + usize::from(is_unseen)).unwrap_or(command);
+                 let color = commands.get(start..at).and_then(|steps| page.exit_color(steps, now)).map(|color| (start..at, color));
                  let kept = open.iter().zip(chain.iter().rev()).take_while(|((element, _), owner)| element == *owner).count();
                  open.truncate(kept);
-                 for (_, source) in &open {
-@@ -672,6 +689,7 @@ impl ExitGroups {
+@@ -757,6 +764,7 @@ impl ExitGroups {
                  for &element in chain.iter().rev().skip(kept) {
                      let index = self.source(page, element, commands, (first, host), start..at, now);
                      if let Some(source) = index.and_then(|index| self.sources.get_mut(index)) {
 +                        source.is_unseen = hidden == Some(element);
                          source.fades.extend(fade.clone());
+                         source.colors.extend(color.clone());
                          if let Some(matched) = page.matched_owner(command.element, source.element) {
-                             record_matched(&mut source.matched, start..at, matched);
-@@ -685,11 +703,21 @@ impl ExitGroups {
-             scope = next;
-         }
-         self.places.sort_by_key(|place| place.start);
--        for (sample, trail) in self.samples.iter_mut().zip(&self.trails).filter(|(sample, _)| !sample.sinks) {
--            let place = trail.iter().find_map(|&(element, id)| {
-+        let mut active = self.active.iter_mut();
-+        for sample in &mut self.samples {
-+            let Some(entry) = active.find(|entry| entry.exit.id() == sample.id) else { break };
-+            self.orders.push(entry.order);
-+            if sample.sinks {
-+                continue;
-+            }
-+            let place = entry.followers.iter().find_map(|&(element, id)| {
-                 self.places.iter().find(|place| place.host == sample.host && place.element == element && place.id == id)
-             });
-             (sample.before, sample.scope) = place.map(|place| (place.start, place.scope)).unzip();
-+            entry.place = (sample.before.unwrap_or(usize::MAX), false);
-+        }
-+        if self.samples.len() > 1 {
-+            arrange(&mut self.samples, &self.orders);
-         }
-         for &(id, new) in &self.taken {
-             let arrival = commands.iter().position(|command| command.element == new).unwrap_or(commands.len());
-@@ -729,7 +757,8 @@ impl ExitGroups {
+@@ -776,7 +784,7 @@ impl ExitGroups {
+         for &(at, id) in waves {
+             let at = at as usize;
+             for source in self.sources.iter_mut().filter(|source| (source.start..source.end).contains(&at)) {
+-                let around = commands.get(source.start..at).unwrap_or_default();
++                let around = commands.get(source.start + usize::from(source.is_unseen)..at).unwrap_or_default();
+                 if !around.iter().any(|c| c.step.is_layer() && matches!(c.step, Step::Group { end, .. } if end as usize > at)) {
+                     source.waves.push(id);
+                 }
+@@ -835,7 +843,8 @@ impl ExitGroups {
          let parent = page.layout.tree.host(element).map(|e| (e, page.identity(e).0));
          let parent_origin = parent.map_or([0.; 2], |(parent, _)| page.content_origin(parent, true));
-         let frame = page.shown_frame(element);
+         let frame = page.shown_frame_at(element, parent_origin);
 -        let steps = commands.get(range.clone())?;
 +        let is_unseen = self.unseen.binary_search(&range.start).is_ok();
 +        let steps = commands.get(range.start + usize::from(is_unseen)..range.end)?;
          let motion = if let Some(placement) = page.exit_geometry(element, frame, steps, &departure) {
              Some(ExitMotion::Geometry(placement))
-         } else if let Some(center) = page.movers.moving_center(element)
-@@ -743,6 +772,7 @@ impl ExitGroups {
+         } else if !page.movers.motions.is_empty()
+@@ -850,6 +859,7 @@ impl ExitGroups {
              scale: page.exit_scale(steps.first()?, element, now),
              motion,
              scope,
@@ -404,40 +300,11 @@ index 4cd2d02ae..8d3ca1ca0 100644
              host,
              parent,
              parent_origin,
-@@ -789,6 +819,28 @@ fn only_shifts(steps: &[Command]) -> bool {
-     (by.a, by.b, by.c, by.d) == (1., 0., 0., 1.) && (next.element != *element || !dresses)
- }
- 
-+fn arrange(samples: &mut [Sample], orders: &[Order]) {
-+    let place = |sample: &Sample| (sample.host, sample.scope, sample.before);
-+    let mut order: Vec<_> = (0..samples.len()).filter(|&at| !samples[at].sinks).collect();
-+    order.sort_by_key(|&at| (place(&samples[at]), orders[at].painted));
-+    for siblings in order.chunk_by_mut(|&a, &b| place(&samples[a]) == place(&samples[b]) && orders[a].parent == orders[b].parent) {
-+        siblings.sort_by_key(|&at| orders[at].rank);
-+    }
-+    let mut slots = order.clone();
-+    slots.sort_by_key(|&at| (place(&samples[at]), at));
-+    let mut from: Vec<_> = (0..samples.len()).collect();
-+    for (slot, at) in slots.into_iter().zip(order) {
-+        from[slot] = at;
-+    }
-+    for slot in 0..samples.len() {
-+        let mut at = from[slot];
-+        while at < slot {
-+            at = from[at];
-+        }
-+        samples.swap(slot, at);
-+    }
-+}
-+
- fn followers(places: &[Place], source: &Source) -> Followers {
-     let after = places.iter().filter(|place| place.host == source.host.map(|(e, _)| e) && place.start >= source.end);
-     after.take(TRAIL).map(|place| (place.element, place.id)).collect()
 diff --git a/rust/runtime/src/display/keyframes.rs b/rust/runtime/src/display/keyframes.rs
-index a97324629..6edb7f785 100644
+index c197c8bbb..cb8ba93b6 100644
 --- a/rust/runtime/src/display/keyframes.rs
 +++ b/rust/runtime/src/display/keyframes.rs
-@@ -629,6 +629,10 @@ impl ExitOpacity {
+@@ -656,6 +656,10 @@ impl ExitOpacity {
          (initial > 0.001).then_some(Self { track, initial })
      }
  
@@ -449,23 +316,23 @@ index a97324629..6edb7f785 100644
          Some(
              track
 diff --git a/rust/runtime/src/display/mod.rs b/rust/runtime/src/display/mod.rs
-index 3f3e2273b..b61857520 100644
+index 3d7dc73e4..5aa83bcad 100644
 --- a/rust/runtime/src/display/mod.rs
 +++ b/rust/runtime/src/display/mod.rs
-@@ -47,7 +47,7 @@ pub use flight::FlightGroup;
+@@ -50,7 +50,7 @@ pub use flight::FlightGroup;
  mod effects;
  mod element_transition;
  pub(crate) use element_transition::Entrances;
 -pub use element_transition::{Departure, ExitGroups, ExitSample};
 +pub use element_transition::{Departure, ExitGroups, ExitSample, ExitSource};
  pub use keyframes::ExitOpacity;
- mod keyframes;
- mod letters;
+ pub use motion::ExitColor;
+ pub use voice_blob::LeavingWave;
 diff --git a/rust/runtime/src/display/scene.rs b/rust/runtime/src/display/scene.rs
-index ed6f62176..a8b34beb8 100644
+index 8faed5c10..11e943070 100644
 --- a/rust/runtime/src/display/scene.rs
 +++ b/rust/runtime/src/display/scene.rs
-@@ -282,6 +282,11 @@ impl Scene {
+@@ -313,6 +313,11 @@ impl Scene {
              .map_or([0.; 2], |index| self.turn_origins[index].1)
      }
  
@@ -477,7 +344,7 @@ index ed6f62176..a8b34beb8 100644
      fn clear(&mut self) {
          self.timer_wall = None;
          self.swaps.clear();
-@@ -290,6 +295,7 @@ impl Scene {
+@@ -321,6 +326,7 @@ impl Scene {
          self.turn_origins.clear();
          self.commands.clear();
          self.entering_media.clear();
@@ -485,28 +352,28 @@ index ed6f62176..a8b34beb8 100644
          self.front = 0;
          self.scrubbers.clear();
          self.icons.clear();
-@@ -544,7 +550,7 @@ impl Pen<'_> {
-                 && !matches!(self.into.commands[at as usize], Command { step: Step::Group { effect: Effect::Clip(_), .. }, element, .. }
-                     if self.into.exits.leaves_from(element))
-             {
--                self.into.commands.truncate(at as usize);
-+                self.into.cut(at as usize);
+@@ -575,7 +581,7 @@ impl Pen<'_> {
+                 {
+                     self.into.breaks += 1;
+                 } else {
+-                    self.into.commands.truncate(at as usize);
++                    self.into.cut(at as usize);
+                 }
              }
          }
-     }
-@@ -1650,6 +1656,11 @@ impl Traversal<'_> {
-         }
-         let effects = owned_effects.as_deref().or_else(|| self.effects.get(&e).map(Arc::as_ref));
-         let leaf = leaf || effects.is_some_and(|fx| fx.bends_below);
+@@ -1813,6 +1819,11 @@ impl Traversal<'_> {
+         into.breaks += usize::from(impure);
+         let displacement = effects.is_some_and(|fx| fx.bends_below);
+         let leaf = leaf || displacement && !into.native_loops;
 +        let is_matchable = entrance.is_some() && self.matching.matches_views;
 +        let returns = unseen && !is_matchable && scope.stage.is_some() && self.returns_while_leaving(e);
 +        if returns {
 +            paint.opacity = entrance.map_or(1., |p| p.opacity);
 +        }
-         if !transparent && (paint.opacity <= UNSEEN || side == Some(None) || effects.is_some_and(|fx| self.shows_back(e, fx))) {
+         let held = !unseen && entrance.is_some() && paint.opacity == 0. && self.nested_entrance(e).is_some();
+         if !transparent && (paint.opacity <= UNSEEN && !held || side == Some(None) || effects.is_some_and(|fx| self.shows_back(e, fx))) {
              let enters = !unseen && entrance.is_some();
-             let is_awaited = kind != Kind::Scene3D && self.matching.matches_views && !effects.is_some_and(|fx| self.shows_back(e, fx));
-@@ -1681,6 +1692,10 @@ impl Traversal<'_> {
+@@ -1845,6 +1856,10 @@ impl Traversal<'_> {
          }
          let above = into.open.len();
          let mut pen = Pen { element: e, instance: self.instance_of(e), unseen: false, into };
@@ -517,7 +384,7 @@ index ed6f62176..a8b34beb8 100644
          let swap = self.open_swap(e, scope, frame, &mut pen);
          let row_flight = if transforms && !self.row_flights.is_empty() {
              self.row_flight(e)
-@@ -2134,7 +2149,7 @@ impl Traversal<'_> {
+@@ -2301,7 +2316,7 @@ impl Traversal<'_> {
          }
          if pen.into.commands.len() == first { pen.into.turn_origins.truncate(first_turn); }
          if is_flat {
@@ -526,47 +393,31 @@ index ed6f62176..a8b34beb8 100644
              pen.into.glass_groups.truncate(first_group);
              pen.into.glass.truncate(first_glass);
              pen.into.tabs.retain(|tab| (tab.command as usize) < first);
-diff --git a/rust/runtime/tests/display_keeps.rs b/rust/runtime/tests/display_keeps.rs
-index b04322ac6..82017219f 100644
---- a/rust/runtime/tests/display_keeps.rs
-+++ b/rust/runtime/tests/display_keeps.rs
-@@ -157,6 +157,32 @@ fn overlapping_exits_keep_sibling_order_without_moving_the_other_stack() {
-     assert_eq!(next, [first[0], added, first[2], first[3], first[1]]);
- }
- 
-+#[test]
-+fn views_that_leave_in_any_order_stay_in_the_order_they_were_painted_in() {
-+    let bytes = page(include_str!("fixtures/display-exit-places.txt"));
-+    for code in 0..256 {
-+        let order = [0, 2, 4, 6].map(|shift| code >> shift & 3);
-+        if (0..4).any(|view| !order.contains(&view)) {
-+            continue;
-+        }
-+        let mut shown = Shown::open(&bytes);
-+        shown.present(1.0);
-+        let mut left = Vec::new();
-+        for (step, view) in order.into_iter().enumerate() {
-+            shown.session.step(&[Event::Handler("hide", &[Input::Int(view)])]).unwrap();
-+            shown.present(1.1 + step as f64 * 0.1);
-+            left.push(10. + view as f64);
-+            left.sort_by(f64::total_cmp);
-+            let samples = &shown.display.drawing().unwrap().exits.samples;
-+            let painted: Vec<_> = samples.iter().map(|exit| exit.frame.width).collect();
-+            let places: Vec<_> = samples.iter().map(|exit| exit.before.unwrap_or(usize::MAX)).collect();
-+            let mut drawn: Vec<_> = places.into_iter().zip(painted).collect();
-+            drawn.sort_by_key(|&(place, _)| place);
-+            assert_eq!(drawn.into_iter().map(|(_, width)| width).collect::<Vec<_>>(), left, "{order:?}");
-+        }
-+    }
-+}
-+
- #[test]
- fn what_is_kept_is_what_would_be_written_anew() {
-     let bytes = page(PAGE);
-diff --git a/rust/runtime/tests/fixtures/display-exit-places.txt b/rust/runtime/tests/fixtures/display-exit-places.txt
-new file mode 100644
-index 000000000..d70320a0a
---- /dev/null
-+++ b/rust/runtime/tests/fixtures/display-exit-places.txt
-@@ -0,0 +1 @@
-+4c4f4f4d0600090001610162016301640723666630303030077c666164652f310468696465137374727563747572616c416e696d6174696f6e01010800040102020203020402000901010001010101010201010303020000030006050100010302000003020605030200000304060503020000030606050104070401000005000706010001050007070100020500070801000305000e110004110005050a0003140b000314330005060013000001000f00012601000101110004110005050a0003160b000314330005060013000001030f00012601010104110004110005050a0003180b000314330005060013000001060f000126010201070200000108110004110005050a00031a0b0003143300050600130000010a0f0001260103010b0200020a0003500b000350040205090c0d01070100000800030000
+diff --git a/rust/runtime/src/display/scene/keep.rs b/rust/runtime/src/display/scene/keep.rs
+index 5411ec160..471c07936 100644
+--- a/rust/runtime/src/display/scene/keep.rs
++++ b/rust/runtime/src/display/scene/keep.rs
+@@ -70,6 +70,7 @@ pub(super) struct Mark {
+     pub hscrolls: usize,
+     pub turn_origins: usize,
+     pub entering_media: usize,
++    pub unseen: usize,
+     pub moving_masks: usize,
+     pub sprite_notes: usize,
+     pub waves_shown: usize,
+@@ -148,6 +149,7 @@ impl Scene {
+             hscrolls: self.hscrolls.len(),
+             turn_origins: self.turn_origins.len(),
+             entering_media: self.entering_media.len(),
++            unseen: self.exits.unseen.len(),
+             moving_masks: self.moving_masks.len(),
+             sprite_notes: self.sprite_notes.len(),
+             waves_shown: self.waves_shown.len(),
+@@ -187,6 +189,7 @@ impl Scene {
+             && self.hscrolls.len() == mark.hscrolls
+             && self.turn_origins.len() == mark.turn_origins
+             && self.entering_media.len() == mark.entering_media
++            && self.exits.unseen.len() == mark.unseen
+             && self.moving_masks.len() == mark.moving_masks
+             && self.sprite_notes.len() == mark.sprite_notes
+             && self.waves_shown.len() == mark.waves_shown
