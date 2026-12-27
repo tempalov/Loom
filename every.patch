@@ -1,8 +1,23 @@
 diff --git a/rust/render/exit_groups.rs b/rust/render/exit_groups.rs
-index b95a1f96d..ecc2136f9 100644
+index b95a1f96d..8439d7d1a 100644
 --- a/rust/render/exit_groups.rs
 +++ b/rust/render/exit_groups.rs
-@@ -108,6 +108,7 @@ pub(super) struct Source {
+@@ -4,7 +4,7 @@ use super::super::{
+ use super::{
+     Batch, Error, Frame, Input, Item, RuntimeFrame, Scene, Shape, runtime_batch, soft, stage,
+ };
+-use loom_render::drawing;
++use loom_render::{drawing, geometry::Affine, turns::even};
+ use std::{ops::Range, rc::Rc};
+ 
+ pub(super) struct Lens {
+@@ -103,11 +103,13 @@ impl Arrival {
+ }
+ 
+ pub(super) struct Source {
++    space: Affine,
+     waves: Vec<(usize, Wave)>,
+     arrivals: Vec<(usize, Rc<Arrival>)>,
      scroll_snap: [f64; 2],
      lenses: Vec<(usize, Rc<Lens>)>,
      joined: Vec<Rc<Lens>>,
@@ -10,7 +25,7 @@ index b95a1f96d..ecc2136f9 100644
      id: u64,
      items: Range<usize>,
      drops: std::collections::BTreeMap<usize, super::scene_batch::Frost>,
-@@ -144,6 +145,7 @@ pub(super) fn walk(
+@@ -144,6 +146,7 @@ pub(super) fn walk(
      batch: &mut Batch<'_>,
      scene: &drawing::Scene,
      scope: Range<usize>,
@@ -18,7 +33,7 @@ index b95a1f96d..ecc2136f9 100644
      mut draw: impl FnMut(&mut Batch<'_>, Range<usize>) -> Result<(), Error>,
  ) -> Result<(), Error> {
      let ghosts = batch.previous;
-@@ -191,7 +193,7 @@ pub(super) fn walk(
+@@ -191,7 +194,7 @@ pub(super) fn walk(
      for (index, &cut) in cuts.iter().enumerate() {
          let before = stage(|s| s.frame.items.len());
          let after = if let Some(ghosts) = ghosts.filter(|_| !scene.exits.samples.is_empty()) {
@@ -27,12 +42,22 @@ index b95a1f96d..ecc2136f9 100644
              stage(|s| s.frame.items.len())
          } else {
              before
-@@ -241,10 +243,56 @@ pub(super) fn walk(
+@@ -201,6 +204,9 @@ pub(super) fn walk(
+             draw(batch, cut..next)?;
+         }
+     }
++    if !even(batch.exit_space) {
++        return Ok(());
++    }
+     let boundary = |cut: usize| cuts.binary_search(&cut).ok().and_then(|at| boundaries.get(at)).ok_or(Error::Group);
+     let items = |range: &Range<usize>| Ok::<_, Error>(boundary(range.start)?.end..boundary(range.end)?.start);
+     for source in sources() {
+@@ -241,10 +247,57 @@ pub(super) fn walk(
              .map(|(&at, &alpha)| (at - start, alpha))
              .collect();
          batch.sources.push(Source {
 -            waves, scroll_snap: batch.scroll_snap, lenses, joined, id: source.id, items: start..end,
-+            waves, scroll_snap: batch.scroll_snap, lenses, joined, alpha, id: source.id, items: start..end,
++            waves, space: batch.exit_space, scroll_snap: batch.scroll_snap, lenses, joined, alpha, id: source.id, items: start..end,
              arrivals, drops, shadow_alphas, scales, fades, colors, matched, saved: None,
          });
      }
@@ -62,6 +87,7 @@ index b95a1f96d..ecc2136f9 100644
 +        shadow_alphas: batch.exit_shadows.split_off(&start).into_iter().map(|(at, alpha)| (at - start, alpha)).collect(),
 +        lenses: batch.lenses.split_off(lenses),
 +        joined: batch.joined.split_off(joined).into_iter().map(|(_, lens)| lens).collect(),
++        space: batch.exit_space,
 +        alpha,
 +        id: source.id,
 +        scales: Vec::new(),
@@ -85,7 +111,7 @@ index b95a1f96d..ecc2136f9 100644
      Ok(())
  }
  
-@@ -321,16 +369,17 @@ pub(super) fn clipped(
+@@ -321,16 +374,17 @@ pub(super) fn clipped(
      scene: &drawing::Scene,
      element: u32,
      body: Range<usize>,
@@ -107,7 +133,7 @@ index b95a1f96d..ecc2136f9 100644
      }
  }
  
-@@ -349,12 +398,10 @@ impl Groups {
+@@ -349,12 +403,10 @@ impl Groups {
          {
              self.previous
                  .retain(|(src, _)| scene.exits.samples.iter().any(|s| s.id == src.id));
@@ -124,7 +150,7 @@ index b95a1f96d..ecc2136f9 100644
          } else {
              self.previous.clear();
          }
-@@ -379,9 +426,9 @@ impl Groups {
+@@ -379,9 +431,9 @@ impl Groups {
          batch: &mut Batch<'_>,
          clip: Option<Frame>,
      ) -> Result<(), Error> {
@@ -136,7 +162,7 @@ index b95a1f96d..ecc2136f9 100644
          runtime_batch::front(frame, scene, batch)
      }
  
-@@ -391,6 +438,7 @@ impl Groups {
+@@ -391,6 +443,7 @@ impl Groups {
          batch: &mut Batch<'_>,
          sinks: bool,
          before: Option<usize>,
@@ -144,7 +170,7 @@ index b95a1f96d..ecc2136f9 100644
          belongs: impl Fn(&drawing::ExitSample) -> bool,
      ) -> Result<(), Error> {
          for sample in scene
-@@ -408,6 +456,8 @@ impl Groups {
+@@ -408,6 +461,8 @@ impl Groups {
                  let Some(items) = record.items.get(source.items.clone()) else {
                      continue;
                  };
@@ -153,7 +179,15 @@ index b95a1f96d..ecc2136f9 100644
                  let geometry = sample.geometry.filter(|_| items.iter().all(|item| {
                      matches!(&item.shape, Shape::Image(image) if image.radii == Default::default() && covers(&item.clip, &item.shape))
                  }));
-@@ -422,7 +472,7 @@ impl Groups {
+@@ -416,37 +471,45 @@ impl Groups {
+                 for (_, child) in &source.arrivals {
+                     batch.spend(child.record.items.len())?;
+                 }
++                let (from, to) = (source.space, batch.exit_space);
+                 if geometry.is_some()
++                    && [from, to] == [Affine::IDENTITY; 2]
+                     && source.matched.is_empty()
+                     && source.fades.is_empty()
                      && source.colors.is_empty()
                      && source.arrivals.is_empty()
                      && source.joined.is_empty()
@@ -162,11 +196,108 @@ index b95a1f96d..ecc2136f9 100644
                  {
                      continue;
                  }
-@@ -603,16 +653,16 @@ impl Groups {
+                 let [dx, dy] = source.scroll_snap;
+-                let x = pose.offset.x + (1. - pose.scale) * (rect.x + rect.width * 0.5) + (batch.scroll_snap[0] - pose.scale * dx);
+-                let y = pose.offset.y + (1. - pose.scale) * (rect.y + rect.height * 0.5) + (batch.scroll_snap[1] - pose.scale * dy);
++                let turn = placed(from, pose, [rect.x + rect.width * 0.5, rect.y + rect.height * 0.5], to);
++                let is_even = even(turn);
++                let near = |value: f64, goal: f64| if (value - goal).abs() < 1e-9 { goal } else { value };
++                let size = near(turn.a, 1.);
++                let x = near(turn.tx, 0.) + (batch.scroll_snap[0] - size * dx);
++                let y = near(turn.ty, 0.) + (batch.scroll_snap[1] - size * dy);
+                 let blur = pose.blur_radius > 0.;
+-                let transformed = x != 0. || y != 0. || pose.scale != 1.;
++                let transformed = !is_even || x != 0. || y != 0. || size != 1.;
+                 let lens = |index: usize| source.lenses.iter().find(|(at, _)| *at == index).map(|(_, lens)| lens);
+                 let frosted = items.iter().any(|i| matches!(i.shape, Shape::Backdrop(_)));
+                 let masks = mask_parts(items);
+-                let direct = pose.scale == 1. || frosted || items.iter().any(|i| matches!(i.shape, Shape::Blend(..)));
+-                let reaches_corner = transformed && batch.depth != 0 && {
++                let direct = size == 1. || frosted || items.iter().any(|i| matches!(i.shape, Shape::Blend(..)));
++                let reaches_corner = transformed && is_even && batch.depth != 0 && {
+                     let scale = stage(|s| f64::from(s.scale));
++                    let rect = from.bounds(rect);
+                     let moved = Frame {
+-                        x: rect.x * pose.scale + x,
+-                        y: rect.y * pose.scale + y,
+-                        width: rect.width * pose.scale,
+-                        height: rect.height * pose.scale,
++                        x: rect.x * size + x,
++                        y: rect.y * size + y,
++                        width: rect.width * size,
++                        height: rect.height * size,
+                     };
+                     let area = loom_render::geometry::Edges::frame(moved).device(scale, false);
+                     batch.clips[..batch.depth].iter().any(|clip| clip.reaches(area))
+                 };
+                 let scales = transformed
++                    && is_even
+                     && !reaches_corner
+                     && source.items.clone().zip(items).all(|(index, i)| match i.shape {
+                     Shape::Quad(..) | Shape::Text(..) | Shape::Image(_) => true,
+@@ -462,14 +525,14 @@ impl Groups {
+                         && items.iter().all(|i| {
+                             matches!(i.shape, Shape::Quad(..) | Shape::Text(..) | Shape::Image(_))
+                         })
+-                });
++                }).map(|(factor, [x, y])| (factor, from.apply(x, y).into()));
+                 let moved: Vec<_> = source.waves.iter().filter_map(|(at, wave)| {
+                     let now = scene.waves_leaving.iter().find(|now| now.id == wave.id)?;
+                     let path = now.paths.get(wave.layer)?;
+                     Some((*at, path.and_then(|path| wave.outline(scene, path))))
+                 }).collect();
+                 let replay = |opacity: f64| {
+-                    let (scale, by) = if scales { (pose.scale, [x, y]) } else { (1., [0.; 2]) };
++                    let (scale, by) = if scales { (size, [x, y]) } else { (1., [0.; 2]) };
+                     for lens in &source.joined {
+                         let bytes = lens.program_at(opacity, scale, by).ok_or(Error::Effect)?;
+                         crate::desktop::glass::loom_glass(bytes.as_slice().into());
+@@ -534,10 +597,10 @@ impl Groups {
+                             if let Some((span, track)) = child_scales.peek()
+                                 && span.contains(&index)
+                                 && matches!(shape, Shape::Quad(..))
+-                                && let Some((factor, center)) = track.sample(sample.time)
++                                && let Some((factor, [x, y])) = track.sample(sample.time)
+                                 && factor != 1.
+                             {
+-                                rescale(&mut shape, factor, center);
++                                rescale(&mut shape, factor, from.apply(x, y).into());
+                             }
+                             if let Some((factor, center)) = zoom {
+                                 rescale(&mut shape, factor, center);
+@@ -547,8 +610,8 @@ impl Groups {
+                             {
+                                 let placement = geometry.delta;
+                                 let place = |bounds: &mut gpui::Bounds<gpui::Pixels>| {
+-                                    bounds.origin.x = gpui::px((f64::from(f32::from(bounds.origin.x)) * placement.a + placement.tx) as f32);
+-                                    bounds.origin.y = gpui::px((f64::from(f32::from(bounds.origin.y)) * placement.d + placement.ty) as f32);
++                                    bounds.origin.x = gpui::px((f64::from(f32::from(bounds.origin.x)) * placement.a + placement.tx * from.a + (1. - placement.a) * from.tx) as f32);
++                                    bounds.origin.y = gpui::px((f64::from(f32::from(bounds.origin.y)) * placement.d + placement.ty * from.a + (1. - placement.d) * from.ty) as f32);
+                                     bounds.size.width *= placement.a as f32;
+                                     bounds.size.height *= placement.d as f32;
+                                 };
+@@ -572,12 +635,12 @@ impl Groups {
+                             }
+                             let mut clip = item.clip;
+                             if let Some(seen) = &seen && scales {
+-                                let place = |value: f32, axis: usize| (f64::from(value) * pose.scale + [x, y][axis]) as f32;
+-                                stretch(&mut shape, pose.scale, place);
++                                let place = |value: f32, axis: usize| (f64::from(value) * size + [x, y][axis]) as f32;
++                                stretch(&mut shape, size, place);
+                                 if let Shape::Text(_, _, _, _, scale, zooms, ..) = &mut shape {
+                                     *zooms = s.zooms(*scale);
+                                 }
+-                                clip = if geometry.is_some() || covers(&item.clip, &item.shape) { *seen } else { stretched(&clip, pose.scale, place).intersect(seen) };
++                                clip = if geometry.is_some() || covers(&item.clip, &item.shape) { *seen } else { stretched(&clip, size, place).intersect(seen) };
+                             } else if let Some(seen) = seen {
+                                 clip = seen;
+                             }
+@@ -603,18 +666,18 @@ impl Groups {
                      }
                      Ok(())
                  };
 -                if !transformed && !frosted && pose.opacity != 1. && super::layer::loom_fade_begin() {
++                let start = stage(|s| s.frame.items.len());
 +                if !transformed && !frosted && opacity != 1. && super::layer::loom_fade_begin() {
                      replay(1.)?;
 -                    if !super::layer::loom_fade_end(pose.opacity as f32) {
@@ -181,27 +312,120 @@ index b95a1f96d..ecc2136f9 100644
 -                    replay(if transformed { 1. } else { pose.opacity })?;
 +                    replay(if transformed { boost } else { boost * opacity })?;
                  }
-                 let scale = pose.scale as f32;
+-                let scale = pose.scale as f32;
                  if transformed {
-@@ -625,7 +675,7 @@ impl Groups {
+                     if batch.depth != 0 {
+                         let scale = stage(|s| f64::from(s.scale));
+@@ -625,9 +688,13 @@ impl Groups {
                              soft::loom_turn_clip(x, y, w, h, a, b, c, d);
                          }
                      }
 -                    soft::loom_turn_end(scale, 0., 0., scale, x as f32, y as f32, pose.opacity as f32);
-+                    soft::loom_turn_end(scale, 0., 0., scale, x as f32, y as f32, opacity as f32);
++                    if is_even {
++                        soft::loom_turn_end(size as f32, 0., 0., size as f32, x as f32, y as f32, opacity as f32);
++                    } else {
++                        turned_layer(batch, start, turn, opacity)?;
++                    }
                  }
-                 if blur && !soft::loom_blur_end(pose.blur_radius as f32) {
+-                if blur && !soft::loom_blur_end(pose.blur_radius as f32) {
++                if blur && !soft::loom_blur_end((pose.blur_radius * to.a) as f32) {
                      return Err(Error::Effect);
-@@ -636,7 +686,7 @@ impl Groups {
+                 }
+             }
+@@ -636,7 +703,91 @@ impl Groups {
      }
  }
  
 -fn shadowed_image(batch: &Batch<'_>, items: &[Item], sample: &drawing::ExitSample) -> bool {
++fn placed(from: Affine, pose: loom_render::motion::element_transition::Pose, [x, y]: [f64; 2], to: Affine) -> Affine {
++    let inner = Affine { a: 1. / from.a, d: 1. / from.a, tx: -from.tx / from.a, ty: -from.ty / from.a, ..Affine::IDENTITY };
++    let pose = Affine {
++        a: pose.scale,
++        d: pose.scale,
++        tx: pose.offset.x + (1. - pose.scale) * x,
++        ty: pose.offset.y + (1. - pose.scale) * y,
++        ..Affine::IDENTITY
++    };
++    inner.then(pose).then(to)
++}
++
++fn turned_layer(batch: &mut Batch<'_>, start: usize, turn: Affine, opacity: f64) -> Result<(), Error> {
++    use super::super::Fill;
++    enum Piece {
++        Quad(super::Quad),
++        Path(Outline, gpui::Hsla),
++    }
++    let packed = |color: gpui::Hsla| u32::from(gpui::Rgba::from(color));
++    let pieces: Vec<_> = stage(|s| {
++        let items = s.frame.items.get(start..).unwrap_or_default().iter();
++        items.filter_map(|item| match &item.shape {
++            Shape::Quad(bounds, radii, Fill::Solid(color), edges, border) => {
++                let [x, y, width, height] = [bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height].map(|v| f64::from(f32::from(v)));
++                let radii = [radii.top_left, radii.top_right, radii.bottom_right, radii.bottom_left].map(f32::from);
++                Some(Piece::Quad(super::Quad {
++                    shape: super::BoxShape { frame: Frame { x, y, width, height }, radii, ..Default::default() },
++                    color: packed(*color),
++                    border: edges.top.into(),
++                    border_color: packed(*border),
++                    ..Default::default()
++                }))
++            }
++            Shape::Path(outline, Fill::Solid(color)) => Some(Piece::Path(outline.clone(), *color)),
++            _ => None,
++        }).collect()
++    });
++    let [a, b, c, d, x, y] = [turn.a, turn.b, turn.c, turn.d, turn.tx, turn.ty].map(|v| v as f32);
++    if soft::loom_turn_end(a, b, c, d, x, y, opacity as f32) {
++        return Ok(());
++    }
++    for piece in pieces {
++        match piece {
++            Piece::Quad(quad) => batch.exact_quad(quad, turn, opacity)?,
++            Piece::Path(path, color) => turned_path(&path, turn, super::faded(packed(color), opacity)),
++        }
++    }
++    Ok(())
++}
++
++fn turned_path(path: &Outline, turn: Affine, color: u32) {
++    let point = |x: f32, y: f32| {
++        let (x, y) = turn.apply(x.into(), y.into());
++        [x as f32, y as f32]
++    };
++    loom_path_begin();
++    let size = turn.magnitude() as f32;
++    stage(|s| {
++        s.steps.extend(path.contours.steps.iter().map(|step| match *step {
++            Step::Move(x, y) => {
++                let [x, y] = point(x, y);
++                Step::Move(x, y)
++            }
++            Step::Line(x, y) => {
++                let [x, y] = point(x, y);
++                Step::Line(x, y)
++            }
++            Step::Cubic([a, b, c, d, x, y]) => {
++                let ([a, b], [c, d], [x, y]) = (point(a, b), point(c, d), point(x, y));
++                Step::Cubic([a, b, c, d, x, y])
++            }
++            Step::Close => Step::Close,
++        }));
++        s.dash.extend(path.contours.dash.iter().map(|dash| dash * size));
++    });
++    match path.contours.style {
++        PathStyleKey::Fill(even_odd) => super::super::loom_path_fill(color, even_odd),
++        PathStyleKey::Stroke { width, cap, join, miter } => {
++            super::super::loom_path_miter(f32::from_bits(miter));
++            super::super::loom_path_stroke(color, f32::from_bits(width) * size, cap, join);
++        }
++    }
++}
++
 +fn shadowed_image(batch: &Batch<'_>, items: &[Item], sample: &drawing::ExitSample, opacity: f64) -> bool {
      let [item] = items else { return false };
      let Shape::Image(image) = &item.shape else { return false };
      let Some(geometry) = sample.geometry else { return false };
-@@ -666,7 +716,6 @@ fn shadowed_image(batch: &Batch<'_>, items: &[Item], sample: &drawing::ExitSampl
+@@ -666,7 +817,6 @@ fn shadowed_image(batch: &Batch<'_>, items: &[Item], sample: &drawing::ExitSampl
          let frame = t.bounds(shadow.frame);
          let frame = [frame.x + sample.pose.offset.x, frame.y + sample.pose.offset.y, frame.width, frame.height].map(|v| v as f32);
          let magnitude = (t.a * t.d).sqrt();
@@ -209,7 +433,7 @@ index b95a1f96d..ecc2136f9 100644
          if opacity != 1. && super::layer::loom_fade_begin() {
              paint(frame, magnitude, 1.);
              if super::layer::loom_fade_end(opacity as f32) {
-@@ -694,7 +743,7 @@ fn shadowed_image(batch: &Batch<'_>, items: &[Item], sample: &drawing::ExitSampl
+@@ -694,7 +844,7 @@ fn shadowed_image(batch: &Batch<'_>, items: &[Item], sample: &drawing::ExitSampl
          (t.a / raster) as f32, 0., 0., (t.d / raster) as f32,
          (t.tx + sample.pose.offset.x) as f32,
          (t.ty + sample.pose.offset.y) as f32,
@@ -218,7 +442,11 @@ index b95a1f96d..ecc2136f9 100644
      )
  }
  
-@@ -1053,6 +1102,7 @@ mod tests {
+@@ -1050,9 +1200,11 @@ mod tests {
+         let t = loom_render::geometry::Affine::IDENTITY;
+         let mut sources = vec![Source {
+             waves: vec![(1, Wave { id: 5, layer: 0, offset: [0.; 2], t, key: 9 })],
++            space: Affine::IDENTITY,
              scroll_snap: [0.; 2],
              lenses: Vec::new(),
              joined: Vec::new(),
@@ -226,7 +454,14 @@ index b95a1f96d..ecc2136f9 100644
              id: 7,
              items: 1..2,
              arrivals: Vec::new(),
-@@ -1100,6 +1150,7 @@ mod tests {
+@@ -1094,12 +1246,14 @@ mod tests {
+         let source = Source {
+             waves: Vec::new(),
+             colors: Vec::new(),
++            space: Affine::IDENTITY,
+             scroll_snap: [0.; 2],
+             lenses: Vec::new(),
+             arrivals: Vec::new(),
              drops: Default::default(),
              shadow_alphas: Default::default(),
              joined: Vec::new(),
@@ -234,7 +469,11 @@ index b95a1f96d..ecc2136f9 100644
              id: 42,
              items: 0..1,
              scales: Vec::new(),
-@@ -1188,6 +1239,7 @@ mod tests {
+@@ -1185,9 +1339,11 @@ mod tests {
+             items: 0..1,
+             drops: [(0, Frost { own, look, blur, edge: 0. })].into(),
+             waves: Vec::new(),
++            space: Affine::IDENTITY,
              scroll_snap: [0.; 2],
              lenses: Vec::new(),
              joined: Vec::new(),
@@ -242,7 +481,7 @@ index b95a1f96d..ecc2136f9 100644
              arrivals: Vec::new(),
              shadow_alphas: Default::default(),
              scales: Vec::new(),
-@@ -1218,7 +1270,7 @@ mod tests {
+@@ -1218,7 +1374,7 @@ mod tests {
          });
          host::begin(viewport, 1.);
          let mut batch = Batch::new(DisplayList::default(), false);
@@ -251,7 +490,20 @@ index b95a1f96d..ecc2136f9 100644
          let direct = LoomBackdrop { blur: (blur * scale) as f32, opacity: 0.5, ..look };
          assert!(loom_backdrop(2., 2., 36., 36., 0., 0., 0., 0., direct, (&[][..]).into()));
          let built = host::end();
-@@ -1325,6 +1377,7 @@ mod tests {
+@@ -1282,7 +1438,7 @@ mod tests {
+             batch.scroll_snap = loom_render::clip::scroll_shift(
+                 loom_render::geometry::Affine::IDENTITY, [1.625; 2], scale,
+             );
+-            assert!(shadowed_image(&batch, std::slice::from_ref(&item), &sample));
++            assert!(shadowed_image(&batch, std::slice::from_ref(&item), &sample, sample.pose.opacity));
+             let built = host::end();
+             let [shadow, image] = built.items() else { panic!("expected shadow and image") };
+             let Shape::Shadow(shadow, ..) = shadow.shape else { panic!("expected shadow") };
+@@ -1322,9 +1478,11 @@ mod tests {
+             previous: vec![(
+                 Source {
+                     waves: Vec::new(),
++                    space: Affine::IDENTITY,
                      scroll_snap: shift(old),
                      lenses: Vec::new(),
                      joined: Vec::new(),
@@ -259,7 +511,7 @@ index b95a1f96d..ecc2136f9 100644
                      id: 42,
                      items: 0..1,
                      arrivals: Vec::new(),
-@@ -1362,7 +1415,7 @@ mod tests {
+@@ -1362,7 +1520,7 @@ mod tests {
          host::begin(rect(0., 0., 64., 64.), 1.);
          let mut batch = Batch::new(DisplayList::default(), false);
          batch.scroll_snap = shift(new);
@@ -268,11 +520,31 @@ index b95a1f96d..ecc2136f9 100644
          let built = host::end();
          host::swap(&mut local);
          assert_eq!(built.items().len(), 1);
+diff --git a/rust/render/gpui.rs b/rust/render/gpui.rs
+index 3fbd71fee..9ba47c891 100644
+--- a/rust/render/gpui.rs
++++ b/rust/render/gpui.rs
+@@ -317,6 +317,7 @@ struct Batch<'a> {
+     remaining: usize,
+     hosted_depth: usize,
+     scroll_snap: [f64; 2],
++    exit_space: loom_render::geometry::Affine,
+     labels: Vec<resources::ShapedText>,
+     clips: [RoundedRect; MAX_GROUP_DEPTH],
+     depth: usize,
+@@ -352,6 +353,7 @@ impl<'a> Batch<'a> {
+             remaining: MAX_COMMANDS * 2,
+             hosted_depth: 0,
+             scroll_snap: [0.; 2],
++            exit_space: loom_render::geometry::Affine::IDENTITY,
+             labels: Vec::new(),
+             clips: [RoundedRect::default(); MAX_GROUP_DEPTH],
+             depth: 0,
 diff --git a/rust/render/page_tests.rs b/rust/render/page_tests.rs
-index 2bf67ddc0..faa7e76f8 100644
+index 2bf67ddc0..e8f95f643 100644
 --- a/rust/render/page_tests.rs
 +++ b/rust/render/page_tests.rs
-@@ -667,3 +667,48 @@ fn a_glyph_range_draws_only_its_part_of_the_text() {
+@@ -667,3 +667,101 @@ fn a_glyph_range_draws_only_its_part_of_the_text() {
          assert!(whole == back);
      }
  }
@@ -289,7 +561,7 @@ index 2bf67ddc0..faa7e76f8 100644
 +    );
 +    let bytes: Vec<_> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
 +    let _guard = media::tests::exclusive();
-+    let leave = |before: [f64; 2], after: [f64; 2]| {
++    let leave = |before: [f64; 2], last: [f64; 2], after: [f64; 2]| {
 +        let mut capture = Capture::open(40., 40., 1.).unwrap();
 +        let mut surface = PageSurface { viewport: Size { width: 40., height: 40. }, ..Default::default() };
 +        let mut host = NativeHost::default();
@@ -306,7 +578,7 @@ index 2bf67ddc0..faa7e76f8 100644
 +            [picture.get_pixel(8, 8).0, picture.get_pixel(32, 32).0].map(|[r, g, b, _]| [r, g, b])
 +        };
 +        shown(true, before, 1.);
-+        shown(true, before, 2.);
++        shown(true, last, 2.);
 +        shown(false, after, 3.);
 +        [shown(false, after, 3.5), shown(false, after, 4.5)]
 +    };
@@ -315,11 +587,64 @@ index 2bf67ddc0..faa7e76f8 100644
 +        assert!(colors.into_iter().all(|(a, b)| a.abs_diff(*b) <= 1), "{shown:?} {expected:?}");
 +    };
 +    let (half, whole) = ([0, 128, 0], [0, 255, 0]);
-+    near(leave([0.5, 0.], [0.5, 0.]), [[[64, 64, 0], half], [half, half]]);
-+    near(leave([0.5, 0.], [1., 0.]), [[[128, 128, 0], whole], [whole, whole]]);
-+    near(leave([1., 0.], [0.5, 0.]), [[[64, 64, 0], half], [half, half]]);
-+    near(leave([1., 1.], [1., 1.]), [[[128, 128, 0], whole], [whole, whole]]);
-+    near(leave([1., 1.], [1., 0.]), [[[128, 128, 0], whole], [whole, whole]]);
++    near(leave([0.5, 0.], [0.5, 0.], [0.5, 0.]), [[[64, 64, 0], half], [half, half]]);
++    near(leave([0.5, 0.], [0.5, 0.], [1., 0.]), [[[128, 128, 0], whole], [whole, whole]]);
++    near(leave([1., 0.], [1., 0.], [0.5, 0.]), [[[64, 64, 0], half], [half, half]]);
++    near(leave([1., 1.], [1., 1.], [1., 1.]), [[[128, 128, 0], whole], [whole, whole]]);
++    near(leave([1., 1.], [1., 1.], [1., 0.]), [[[128, 128, 0], whole], [whole, whole]]);
++    for before in [[0.5, 0.], [1., 1.]] {
++        near(leave(before, [1., 0.], [1., 0.]), [[[128, 128, 0], whole], [whole, whole]]);
++    }
++}
++
++#[test]
++fn a_view_leaves_inside_a_small_or_turned_container() {
++    use loom_render::runtime::{PageEvent, SlotId, StateInput};
++
++    let hex = concat!(
++        "4c4f4f4d040008000573686f776e0473697a6505616e676c65072330306666303007236666303030300e7c666164652f312f6c69",
++        "6e6561720a746f704c656164696e67000301020204000000000000e03f0304000000000000e03f00030101000101010101020006",
++        "110003110005040a0003500b00035000110004110005050a0003280b000328330005060013000001010f00012601000102020005",
++        "020005070a0003500b0003502e01012f0102020003020003020005070a0003500b00035001040500000700",
++    );
++    let bytes: Vec<_> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
++    let _guard = media::tests::exclusive();
++    let leave = |before: [f64; 2], last: [f64; 2], after: [f64; 2]| {
++        let mut capture = Capture::open(40., 40., 1.).unwrap();
++        let mut surface = PageSurface { viewport: Size { width: 40., height: 40. }, ..Default::default() };
++        let mut host = NativeHost::default();
++        let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut host).unwrap();
++        let mut native = NativePage::default();
++        let mut shown = |is_shown, [size, angle]: [f64; 2], now| {
++            surface.now = now;
++            let state = [StateInput::Bool(is_shown), StateInput::Double(size), StateInput::Double(angle)];
++            let events: Vec<_> = state.into_iter().enumerate().map(|(slot, value)| PageEvent::Set(SlotId(slot as u32), value)).collect();
++            let snapshot = page.step(&events, &[], surface, &mut host).unwrap();
++            let scene = native.proof_scene(&snapshot).unwrap();
++            capture.render(scene.revision(), Input::Runtime(scene.frame())).unwrap();
++            let picture = capture.expose().unwrap();
++            [[4, 4], [13, 13], [27, 13], [36, 4], [27, 27]].map(|[x, y]| picture.get_pixel(x, y).0).map(|[r, g, b, _]| [r, g, b])
++        };
++        shown(true, before, 1.);
++        shown(true, last, 2.);
++        shown(false, after, 3.);
++        shown(false, after, 3.5)
++    };
++    let (none, half, whole) = ([0; 3], [128, 128, 0], [0, 255, 0]);
++    let near = |shown: [[u8; 3]; 5], expected: [[u8; 3]; 5]| {
++        let mut colors = shown.as_flattened().iter().zip(expected.as_flattened());
++        assert!(colors.all(|(a, b)| a.abs_diff(*b) <= 1), "{shown:?} {expected:?}");
++    };
++    let (small, large) = ([none, half, whole, none, whole], [half, half, whole, whole, whole]);
++    let (small_turned, large_turned) = ([none, whole, half, none, whole], [whole, whole, half, half, whole]);
++    near(leave([0.5, 0.], [0.5, 0.], [0.5, 0.]), small);
++    near(leave([0.5, 0.], [0.5, 0.], [1., 0.]), large);
++    near(leave([1., 0.], [1., 0.], [0.5, 0.]), small);
++    near(leave([0.5, 0.], [1., 0.], [1., 0.]), large);
++    near(leave([1., 90.], [1., 90.], [1., 90.]), large_turned);
++    near(leave([0.5, 90.], [0.5, 90.], [0.5, 90.]), small_turned);
++    near(leave([0.5, 0.], [0.5, 0.], [1., 90.]), large_turned);
++    near(leave([1., 90.], [1., 90.], [0.5, 0.]), small);
 +}
 diff --git a/rust/render/runtime_tests.rs b/rust/render/runtime_tests.rs
 index a1a1e8e3e..dfbd6fe3b 100644
@@ -387,7 +712,7 @@ index a1a1e8e3e..dfbd6fe3b 100644
 +    assert_eq!((inside[1][0], outside[2][0], inside[3][0]), (0, 0, 0), "{inside:?} {outside:?}");
 +}
 diff --git a/rust/render/scene_batch.rs b/rust/render/scene_batch.rs
-index f6de479e9..e2ff7d77f 100644
+index f6de479e9..f4b698078 100644
 --- a/rust/render/scene_batch.rs
 +++ b/rust/render/scene_batch.rs
 @@ -130,7 +130,7 @@ pub(super) fn page(
@@ -417,16 +742,23 @@ index f6de479e9..e2ff7d77f 100644
          end == at + 1
              && command.element == own
              && !self.layout.is_some_and(|layout| layout.moves(own))
-@@ -1076,7 +1076,7 @@ impl Painter<'_> {
-             && !(uniform(t) && self.turns_exactly(range.clone()));
+@@ -1073,10 +1073,13 @@ impl Painter<'_> {
+         let t = canvas.t;
+         let turns = !even(t)
+             && (look.mix.is_none() || !t.straight())
+-            && !(uniform(t) && self.turns_exactly(range.clone()));
++            && !(uniform(t) && self.turns_exactly(range.clone()) && !self.holds_exits(range.start));
          if turns {
++            let before = batch.sources.len();
              let mut body = |batch: &mut Batch<'_>, inner: Canvas| {
 -                self.inner(batch, range.start, range.end, inner)
-+                self.dressed(batch, range.clone(), inner)
++                self.dressed(batch, range.clone(), inner)?;
++                super::exit_groups::preserve(&mut batch.sources[before..]);
++                Ok(())
              };
              if turned(look.origin, None, batch, canvas, &mut body)? {
                  return Ok(());
-@@ -1087,19 +1087,31 @@ impl Painter<'_> {
+@@ -1087,19 +1090,42 @@ impl Painter<'_> {
                  alpha: 1.,
                  ..canvas
              };
@@ -451,17 +783,28 @@ index f6de479e9..e2ff7d77f 100644
 +        self.dressed(batch, range, canvas)
 +    }
 +
++    fn holds_exits(&self, first: usize) -> bool {
++        let own = first.checked_sub(1).and_then(|at| self.scene.commands.get(at));
++        own.is_some_and(|own| self.scene.exits.is_open(own.element))
++    }
++
 +    fn dressed(&mut self, batch: &mut Batch<'_>, range: std::ops::Range<usize>, canvas: Canvas) -> Result<(), Error> {
 +        let scene = self.scene;
 +        let own = range.start.checked_sub(1).and_then(|at| scene.commands.get(at)).map(|look| look.element);
-+        let Some(own) = own.filter(|&own| scene.exits.dresses(own)) else {
-+            return self.inner(batch, range.start, range.end, canvas);
++        let outer = (batch.exit_space, batch.scroll_snap);
++        if let Some([x, y]) = own.and_then(|own| scene.exits.turned(own)) {
++            (batch.exit_space, batch.scroll_snap) = (moved(-x, -y).then(canvas.t), [0.; 2]);
++        }
++        let result = match own.filter(|&own| scene.exits.is_open(own)) {
++            Some(own) => super::exit_groups::clipped(batch, scene, own, range, canvas.alpha, |batch, range| self.walk(batch, range, canvas)),
++            None => self.inner(batch, range.start, range.end, canvas),
 +        };
-+        super::exit_groups::clipped(batch, scene, own, range, canvas.alpha, |batch, range| self.walk(batch, range, canvas))
++        (batch.exit_space, batch.scroll_snap) = outer;
++        result
      }
  
      fn projected(
-@@ -1259,7 +1271,7 @@ impl Painter<'_> {
+@@ -1259,7 +1285,7 @@ impl Painter<'_> {
                          batch.scroll_snap = [outer[0] + x, outer[1] + y];
                          canvas.t = moved(x, y).then(canvas.t);
                      }
@@ -497,10 +840,10 @@ index ff94983a3..ec01b8c36 100644
                              stack.push((end as usize, transform, opacity));
                              opacity *= by;
 diff --git a/rust/render/tests/runtime.rs b/rust/render/tests/runtime.rs
-index 341af5182..239707669 100644
+index 341af5182..d7921acae 100644
 --- a/rust/render/tests/runtime.rs
 +++ b/rust/render/tests/runtime.rs
-@@ -2764,6 +2764,46 @@ ZStack(alignment: .topLeading) {{
+@@ -2764,6 +2764,48 @@ ZStack(alignment: .topLeading) {{
      }
  }
  
@@ -511,6 +854,8 @@ index 341af5182..239707669 100644
 +        ("", "", [50., 40.]),
 +        (".offset(x: 6, y: -4)", "", [56., 36.]),
 +        (".offset(x: 6, y: -4)", ".offset(x: 8, y: 8)", [64., 44.]),
++        (".offset(x: 6, y: -4)", ".scale(0.5)", [56., 36.]),
++        (".offset(x: 6, y: -4)", ".scale(0.5).offset(x: 8, y: 8)", [64., 44.]),
 +    ] {
 +        let source = format!(r##"
 +meta structuralAnimation = 0
@@ -547,7 +892,7 @@ index 341af5182..239707669 100644
  #[test]
  fn last_transitioning_element_keeps_its_follower_order_while_exiting() {
      use loom_runtime::{
-@@ -3517,6 +3557,34 @@ HStack(spacing: 0) {
+@@ -3517,6 +3559,34 @@ HStack(spacing: 0) {
      assert!((control.width - 400.).abs() < 1e-6, "control={control:?}");
  }
  
@@ -609,7 +954,7 @@ index 641115647..5439e95a1 100644
          let mut at = self.layout.tree.n(e).parent;
          while at != NIL {
 diff --git a/rust/runtime/src/display/element_transition/exit_groups.rs b/rust/runtime/src/display/element_transition/exit_groups.rs
-index 5187e3e1e..6f4d7f5bc 100644
+index 5187e3e1e..11493d8f4 100644
 --- a/rust/runtime/src/display/element_transition/exit_groups.rs
 +++ b/rust/runtime/src/display/element_transition/exit_groups.rs
 @@ -40,6 +40,7 @@ struct Place {
@@ -625,7 +970,7 @@ index 5187e3e1e..6f4d7f5bc 100644
      fn painted_at(&self, commands: &[Command]) -> usize {
          let end = || commands.iter().rev().find_map(|command| match command.step {
 -            Step::Group { effect: Effect::Clip(_), end } if Some(command.element) == self.host => Some(end as usize),
-+            Step::Group { effect: Effect::Clip(_) | Effect::Opacity(_) | Effect::Blur(_), end }
++            Step::Group { effect: Effect::Clip(_) | Effect::Opacity(_) | Effect::Blur(_) | Effect::Transform(_), end }
 +                if Some(command.element) == self.host => Some(end as usize),
              _ => None,
          });
@@ -658,7 +1003,7 @@ index 5187e3e1e..6f4d7f5bc 100644
      pub sources: Vec<Source>,
      pub samples: Vec<Sample>,
      pub skipped: Vec<(u64, u32)>,
-@@ -186,12 +196,14 @@ pub struct ExitGroups {
+@@ -186,12 +196,15 @@ pub struct ExitGroups {
      active: Vec<OrderedExit>,
      places: Vec<Place>,
      places_sorted: bool,
@@ -672,19 +1017,27 @@ index 5187e3e1e..6f4d7f5bc 100644
      taken_parts: Vec<(u64, u32, Option<u32>)>,
 +    dressed: Vec<u32>,
 +    dresses: Vec<u32>,
++    turned: Vec<(u32, [f64; 2])>,
      screen: Option<(InstanceId, Size, Grid)>,
      time: f64,
      memory: memory::Memory,
-@@ -202,7 +214,7 @@ impl PageLayout {
+@@ -202,7 +215,14 @@ impl PageLayout {
          !self.entrances.styles.is_empty() || self.structural_animation > 0. || self.animates
      }
  
 -    fn exit_scale(&self, command: &Command, element: u32, time: f64, fill: Option<Frame>) -> Option<ExitScale> {
-+    fn exit_scale(&self, command: &Command, before: &[Command], element: u32, time: f64, fill: Option<Frame>) -> Option<ExitScale> {
++    fn exit_scale(
++        &self,
++        command: &Command,
++        (before, turned): (&[Command], &[(u32, [f64; 2])]),
++        element: u32,
++        time: f64,
++        fill: Option<Frame>,
++    ) -> Option<ExitScale> {
          if self.movers.motions.is_empty() {
              return None;
          }
-@@ -230,14 +242,18 @@ impl PageLayout {
+@@ -230,14 +250,26 @@ impl PageLayout {
          {
              return None;
          }
@@ -698,15 +1051,23 @@ index 5187e3e1e..6f4d7f5bc 100644
              [x + frame.x + frame.width / 2., y + frame.y + frame.height / 2.]
          };
 -        ExitScale::capture(track, time, [t.tx + t.a * cx, t.ty + t.d * cy])
-+        let center = before.iter().rev().fold(Affine::moved(x, y).then(t), |center, outer| match outer.step {
-+            Step::Group { effect: Effect::Transform(t), end } if end as usize > before.len() => center.then(t),
-+            _ => center,
-+        });
++        let mut center = Affine::moved(x, y).then(t);
++        for outer in before.iter().rev() {
++            let Step::Group { effect: Effect::Transform(t), end } = outer.step else { continue };
++            if end as usize <= before.len() {
++                continue;
++            }
++            if let Some(&(_, [x, y])) = turned.iter().find(|(element, _)| *element == outer.element) {
++                center = center.then(Affine::moved(x, y));
++                break;
++            }
++            center = center.then(t);
++        }
 +        ExitScale::capture(track, time, [center.tx, center.ty])
      }
  
      fn exit_geometry(&self, element: u32, frame: Frame, commands: &[Command], departure: &Departure) -> Option<Box<ExitPlacement>> {
-@@ -490,7 +506,9 @@ impl ExitGroups {
+@@ -490,7 +522,10 @@ impl ExitGroups {
          self.samples.clear();
          self.waves.clear();
          self.skipped.clear();
@@ -714,31 +1075,48 @@ index 5187e3e1e..6f4d7f5bc 100644
 +        self.orders.clear();
 +        self.dressed.clear();
 +        self.dresses.clear();
++        self.turned.clear();
          self.sources.clear();
          self.places = Vec::new();
          self.places_sorted = true;
-@@ -501,6 +519,10 @@ impl ExitGroups {
+@@ -501,6 +536,19 @@ impl ExitGroups {
          self.memory.reset();
      }
  
-+    pub fn dresses(&self, element: u32) -> bool {
++    pub(crate) fn dresses(&self, element: u32) -> bool {
 +        self.dresses.binary_search(&element).is_ok()
++    }
++
++    pub fn turned(&self, element: u32) -> Option<[f64; 2]> {
++        let at = self.turned.binary_search_by_key(&element, |&(turned, _)| turned).ok()?;
++        Some(self.turned[at].1)
++    }
++
++    pub fn is_open(&self, element: u32) -> bool {
++        (!self.sources.is_empty() || !self.samples.is_empty()) && self.dressed.binary_search(&element).is_ok()
 +    }
 +
      pub(crate) fn leaves_from(&self, element: u32) -> bool {
          self.sources.iter().any(|source| source.host.is_some_and(|(host, _)| host == element))
              || self.samples.iter().any(|sample| sample.host == Some(element))
-@@ -519,7 +541,8 @@ impl ExitGroups {
+@@ -514,12 +562,15 @@ impl ExitGroups {
+         grid: Grid,
+         commands: &[Command],
+         waves: &[(u32, u64)],
++        turns: &[(usize, [f64; 2])],
+         wake: &mut Option<f64>,
+     ) {
          self.samples.clear();
          self.skipped.clear();
          self.waves.clear();
 -        self.trails.clear();
 +        self.orders.clear();
 +        self.dressed.clear();
++        self.turned.clear();
          let Some(stage) =
              stage.filter(|s| s.time.is_finite() && !s.reduces_motion && page.root() != NIL)
          else {
-@@ -545,6 +568,7 @@ impl ExitGroups {
+@@ -545,6 +596,7 @@ impl ExitGroups {
              && self.taken.is_empty()
              && self.taken_parts.is_empty()
          {
@@ -746,7 +1124,7 @@ index 5187e3e1e..6f4d7f5bc 100644
              self.places.clear();
              self.places_sorted = true;
              self.memory.reset();
-@@ -560,6 +584,7 @@ impl ExitGroups {
+@@ -560,6 +612,7 @@ impl ExitGroups {
          for (_, _, arrival) in &mut self.taken_parts {
              *arrival = None;
          }
@@ -754,7 +1132,7 @@ index 5187e3e1e..6f4d7f5bc 100644
          for source in self.memory.former.iter_mut().filter(|_| changed) {
              if self.active.len() >= LIMIT
                  || page.present(source.element, source.id)
-@@ -589,21 +614,19 @@ impl ExitGroups {
+@@ -589,21 +642,19 @@ impl ExitGroups {
                  motion: source.motion.take(),
                  parent: source.parent,
                  origin,
@@ -785,7 +1163,7 @@ index 5187e3e1e..6f4d7f5bc 100644
                  self.taken.extend(page.matching.taker(source.element).map(|new| (source.id, new)));
                  for &(_, matched) in &source.matched {
                      if let Some(new) = page.matching.taker(matched)
-@@ -614,6 +637,13 @@ impl ExitGroups {
+@@ -614,6 +665,13 @@ impl ExitGroups {
                  }
              }
          }
@@ -799,7 +1177,7 @@ index 5187e3e1e..6f4d7f5bc 100644
          self.active.retain_mut(|entry| {
              let exit = &mut entry.exit;
              let id = exit.id();
-@@ -655,7 +685,6 @@ impl ExitGroups {
+@@ -655,7 +713,6 @@ impl ExitGroups {
                              before: None,
                              scope: None,
                          });
@@ -807,7 +1185,7 @@ index 5187e3e1e..6f4d7f5bc 100644
                      }
                  },
              ) && gone
-@@ -665,6 +694,7 @@ impl ExitGroups {
+@@ -665,6 +722,7 @@ impl ExitGroups {
              *wake = Some(wake.map_or(FRAME, |t| t.min(FRAME)));
          }
          if !tracks && self.samples.is_empty() && self.taken.is_empty() && self.taken_parts.is_empty() {
@@ -815,7 +1193,7 @@ index 5187e3e1e..6f4d7f5bc 100644
              return;
          }
          places.clear();
-@@ -677,9 +707,9 @@ impl ExitGroups {
+@@ -677,9 +735,9 @@ impl ExitGroups {
          let mut open = std::mem::take(&mut self.open);
          pending.clear();
          open.clear();
@@ -827,7 +1205,7 @@ index 5187e3e1e..6f4d7f5bc 100644
              let mut at = first;
              while at < end
                  && let Some(command) = commands.get(at)
-@@ -689,24 +719,23 @@ impl ExitGroups {
+@@ -689,24 +747,28 @@ impl ExitGroups {
                      Step::Group { end, .. } if end as usize > at => end as usize,
                      _ => at + 1,
                  };
@@ -842,11 +1220,16 @@ index 5187e3e1e..6f4d7f5bc 100644
 -                    _ => None,
 +                let container = match command.step {
 +                    Step::Group { effect: Effect::Clip(_), .. } => Some((start + 1, false)),
-+                    _ => commands.get(start..at).and_then(dressed).map(|look| {
++                    _ => commands.get(start..at).and_then(dressed).and_then(|look| {
++                        if look.is_turned {
++                            let turn = turns.binary_search_by_key(&start, |&(at, _)| at).ok()?;
++                            let ([x, y], [left, top]) = (page.content_origin(command.element, true), turns[turn].1);
++                            self.turned.push((command.element, [x - left, y - top]));
++                        }
 +                        if !look.is_clipped {
 +                            self.dressed.push(command.element);
 +                        }
-+                        (start + look.content, look.is_clear)
++                        Some((start + look.content, look.is_clear))
 +                    }),
                  };
 -                if let Some(content) = content
@@ -862,7 +1245,7 @@ index 5187e3e1e..6f4d7f5bc 100644
                  }
                  if start + 1 < at
                      && at <= end
-@@ -714,7 +743,7 @@ impl ExitGroups {
+@@ -714,7 +776,7 @@ impl ExitGroups {
                      && matches!(command.step, Step::Group { effect: Effect::Transform(_), .. })
                      && commands.get(start..at).is_some_and(only_shifts)
                  {
@@ -871,7 +1254,7 @@ index 5187e3e1e..6f4d7f5bc 100644
                  }
                  if self.places.last().is_none_or(|last| last.scope != first || last.element != command.element) {
                      let (element, id) = (command.element, page.identity(command.element).0);
-@@ -737,15 +766,21 @@ impl ExitGroups {
+@@ -737,15 +799,21 @@ impl ExitGroups {
                      open.clear();
                      continue;
                  }
@@ -890,7 +1273,7 @@ index 5187e3e1e..6f4d7f5bc 100644
                      let ([fill] | [_, fill]) = steps else { return None };
                      let Step::Fill { shell, .. } = fill.step else { return None };
 -                    page.exit_scale(command, fill.element, now, Some(shell.frame))
-+                    page.exit_scale(command, &commands[..start], fill.element, now, Some(shell.frame))
++                    page.exit_scale(command, (&commands[..start], &self.turned), fill.element, now, Some(shell.frame))
                  });
 -                let fade = commands
 -                    .get(start..at)
@@ -899,7 +1282,7 @@ index 5187e3e1e..6f4d7f5bc 100644
                  let color = commands.get(start..at).and_then(|steps| page.exit_color(steps, now)).map(|color| (start..at, color));
                  let kept = open.iter().zip(chain.iter().rev()).take_while(|((element, _), owner)| element == *owner).count();
                  open.truncate(kept);
-@@ -763,8 +798,9 @@ impl ExitGroups {
+@@ -763,8 +831,9 @@ impl ExitGroups {
                      }
                  }
                  for &element in chain.iter().rev().skip(kept) {
@@ -910,7 +1293,7 @@ index 5187e3e1e..6f4d7f5bc 100644
                          if command.element != source.element && let Some(scale) = &scaling {
                              source.scales.push((start..at, scale.clone()));
                          }
-@@ -787,27 +823,52 @@ impl ExitGroups {
+@@ -787,27 +856,53 @@ impl ExitGroups {
          for &(at, id) in waves {
              let at = at as usize;
              for source in self.sources.iter_mut().filter(|source| (source.start..source.end).contains(&at)) {
@@ -923,6 +1306,7 @@ index 5187e3e1e..6f4d7f5bc 100644
          }
 +        self.dressed.sort_unstable();
 +        self.dressed.dedup();
++        self.turned.sort_unstable_by_key(|&(element, _)| element);
          if !self.samples.is_empty() {
              self.places.sort_by_key(|place| place.start);
              self.places_sorted = true;
@@ -968,7 +1352,7 @@ index 5187e3e1e..6f4d7f5bc 100644
          for &(id, new) in &self.taken {
              let arrival = commands.iter().position(|command| command.element == new).unwrap_or(commands.len());
              self.samples.retain(|sample| sample.id != id || sample.painted_at(commands) <= arrival);
-@@ -846,7 +907,8 @@ impl ExitGroups {
+@@ -846,7 +941,8 @@ impl ExitGroups {
          let parent = page.layout.tree.host(element).map(|e| (e, page.identity(e).0));
          let parent_origin = parent.map_or([0.; 2], |(parent, _)| page.content_origin(parent, true));
          let frame = page.shown_frame_at(element, parent_origin);
@@ -978,19 +1362,21 @@ index 5187e3e1e..6f4d7f5bc 100644
          let motion = if let Some(placement) = page.exit_geometry(element, frame, steps, &departure) {
              Some(ExitMotion::Geometry(placement))
          } else if !page.movers.motions.is_empty()
-@@ -858,9 +920,10 @@ impl ExitGroups {
+@@ -857,10 +953,12 @@ impl ExitGroups {
+         } else {
              None
          };
++        let scale = page.exit_scale(steps.first()?, (&commands[..range.start], &self.turned), element, now, None);
          self.sources.push(Source {
 -            scale: page.exit_scale(steps.first()?, element, now, None),
-+            scale: page.exit_scale(steps.first()?, &commands[..range.start], element, now, None),
++            scale,
              motion,
              scope,
 +            is_unseen: false,
              host,
              parent,
              parent_origin,
-@@ -904,12 +967,66 @@ fn record_matched(matched: &mut Vec<(Range<usize>, u32)>, range: Range<usize>, e
+@@ -904,12 +1002,71 @@ fn record_matched(matched: &mut Vec<(Range<usize>, u32)>, range: Range<usize>, e
      }
  }
  
@@ -1010,20 +1396,25 @@ index 5187e3e1e..6f4d7f5bc 100644
 +
 +struct Look {
 +    content: usize,
++    is_turned: bool,
 +    is_clipped: bool,
 +    is_clear: bool,
 +}
 +
 +fn dressed(steps: &[Command]) -> Option<Look> {
 +    let first = steps.first()?;
-+    let (mut content, mut is_dressed, mut is_clear, mut is_clipped) = (0, false, true, false);
++    let (mut content, mut is_dressed, mut is_turned, mut is_clear, mut is_clipped) = (0, false, false, true, false);
 +    while !is_clipped
 +        && let Some(Command { element, step: Step::Group { effect, end }, .. }) = steps.get(content)
 +        && *element == first.element
 +        && matches!(first.step, Step::Group { end: last, .. } if last == *end)
 +    {
 +        match effect {
-+            Effect::Transform(by) if content == 0 && (by.a, by.b, by.c, by.d) == (1., 0., 0., 1.) => {}
++            Effect::Transform(by) if content == 0 => {
++                is_turned = (by.a, by.b, by.c, by.d) != (1., 0., 0., 1.);
++                (is_dressed, is_clear) = (is_turned, !is_turned);
++            }
++            Effect::Mix(_) | Effect::Project { .. } if is_turned => return None,
 +            Effect::Opacity(by) => (is_dressed, is_clear) = (true, is_clear && *by == 1.),
 +            Effect::Blur(_) => (is_dressed, is_clear) = (true, false),
 +            Effect::Clip(_) if is_dressed => (is_clipped, is_clear) = (true, false),
@@ -1031,7 +1422,7 @@ index 5187e3e1e..6f4d7f5bc 100644
 +        }
 +        content += 1;
 +    }
-+    is_dressed.then_some(Look { content, is_clipped, is_clear })
++    is_dressed.then_some(Look { content, is_turned, is_clipped, is_clear })
 +}
 +
  fn only_shifts(steps: &[Command]) -> bool {
@@ -1086,7 +1477,7 @@ index c9e36b14d..d9a7f0ea9 100644
  pub use motion::ExitColor;
  pub use voice_blob::LeavingWave;
 diff --git a/rust/runtime/src/display/scene.rs b/rust/runtime/src/display/scene.rs
-index 47ce03bc5..b46e6923d 100644
+index 47ce03bc5..6accf815c 100644
 --- a/rust/runtime/src/display/scene.rs
 +++ b/rust/runtime/src/display/scene.rs
 @@ -323,6 +323,7 @@ impl Scene {
@@ -1103,10 +1494,19 @@ index 47ce03bc5..b46e6923d 100644
              if now == at as usize + 1 {
 -                if matches!(self.into.commands[at as usize], Command { step: Step::Group { effect: Effect::Clip(_), .. }, element, .. }
 +                if matches!(self.into.commands[at as usize],
-+                    Command { step: Step::Group { effect: Effect::Clip(_) | Effect::Opacity(_) | Effect::Blur(_), .. }, element, .. }
++                    Command { step: Step::Group { effect: Effect::Clip(_) | Effect::Opacity(_) | Effect::Blur(_) | Effect::Transform(_), .. }, element, .. }
                      if self.into.exits.leaves_from(element))
                  {
                      self.into.breaks += 1;
+@@ -827,7 +829,7 @@ impl PageLayout {
+         }
+         if track_exits {
+             let body = into.body();
+-            into.exits.update(self, stage, viewport, grid, &into.commands[..body], &into.waves_shown, &mut into.wake);
++            into.exits.update(self, stage, viewport, grid, &into.commands[..body], &into.waves_shown, &into.turn_origins, &mut into.wake);
+             into.follow_leaving_waves(now);
+         } else if into.exits.holds_items() {
+             into.exits.clear();
 @@ -1478,6 +1480,7 @@ impl Traversal<'_> {
                  && (self.watched.is_empty() || !self.watched.contains_key(&e))
                  && self.entrances.pose(e).is_none() && self.matching.transform(e).is_none()
