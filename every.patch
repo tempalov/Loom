@@ -1,5 +1,5 @@
 diff --git a/rust/render/exit_groups.rs b/rust/render/exit_groups.rs
-index 18ea8d4ee..0d2c0e61a 100644
+index c9410bdea..114bf8261 100644
 --- a/rust/render/exit_groups.rs
 +++ b/rust/render/exit_groups.rs
 @@ -108,6 +108,7 @@ pub(super) struct Source {
@@ -10,7 +10,7 @@ index 18ea8d4ee..0d2c0e61a 100644
      id: u64,
      items: Range<usize>,
      drops: std::collections::BTreeMap<usize, super::scene_batch::Frost>,
-@@ -143,6 +144,7 @@ pub(super) fn walk(
+@@ -144,6 +145,7 @@ pub(super) fn walk(
      batch: &mut Batch<'_>,
      scene: &drawing::Scene,
      scope: Range<usize>,
@@ -18,7 +18,7 @@ index 18ea8d4ee..0d2c0e61a 100644
      mut draw: impl FnMut(&mut Batch<'_>, Range<usize>) -> Result<(), Error>,
  ) -> Result<(), Error> {
      let ghosts = batch.previous;
-@@ -189,7 +191,7 @@ pub(super) fn walk(
+@@ -191,7 +193,7 @@ pub(super) fn walk(
      for (index, &cut) in cuts.iter().enumerate() {
          let before = stage(|s| s.frame.items.len());
          let after = if let Some(ghosts) = ghosts.filter(|_| !scene.exits.samples.is_empty()) {
@@ -27,13 +27,13 @@ index 18ea8d4ee..0d2c0e61a 100644
              stage(|s| s.frame.items.len())
          } else {
              before
-@@ -233,10 +235,53 @@ pub(super) fn walk(
+@@ -241,10 +243,54 @@ pub(super) fn walk(
              .map(|(&at, &alpha)| (at - start, alpha))
              .collect();
          batch.sources.push(Source {
 -            waves, scroll_snap: batch.scroll_snap, lenses, joined, id: source.id, items: start..end,
 +            waves, scroll_snap: batch.scroll_snap, lenses, joined, alpha, id: source.id, items: start..end,
-             arrivals, drops, shadow_alphas, fades, colors, matched, saved: None,
+             arrivals, drops, shadow_alphas, scales, fades, colors, matched, saved: None,
          });
      }
 +    for source in sources().filter(|source| source.is_unseen) {
@@ -62,6 +62,7 @@ index 18ea8d4ee..0d2c0e61a 100644
 +        lenses: batch.lenses.split_off(lenses),
 +        joined: batch.joined.split_off(joined).into_iter().map(|(_, lens)| lens).collect(),
 +        id: source.id,
++        scales: Vec::new(),
 +        fades: source.fades.iter().take(1).map(|(_, track)| (items.clone(), track.clone())).collect(),
 +        colors: source.colors.iter().filter(|(span, _)| *span == whole).map(|(_, track)| (items.clone(), track.clone())).collect(),
 +        matched: source.matched.iter().take(1).map(|&(_, element)| (items.clone(), element)).collect(),
@@ -82,7 +83,7 @@ index 18ea8d4ee..0d2c0e61a 100644
      Ok(())
  }
  
-@@ -310,16 +355,17 @@ pub(super) fn clipped(
+@@ -321,16 +367,17 @@ pub(super) fn clipped(
      scene: &drawing::Scene,
      element: u32,
      body: Range<usize>,
@@ -104,7 +105,7 @@ index 18ea8d4ee..0d2c0e61a 100644
      }
  }
  
-@@ -338,12 +384,10 @@ impl Groups {
+@@ -349,12 +396,10 @@ impl Groups {
          {
              self.previous
                  .retain(|(src, _)| scene.exits.samples.iter().any(|s| s.id == src.id));
@@ -121,7 +122,7 @@ index 18ea8d4ee..0d2c0e61a 100644
          } else {
              self.previous.clear();
          }
-@@ -368,9 +412,9 @@ impl Groups {
+@@ -379,9 +424,9 @@ impl Groups {
          batch: &mut Batch<'_>,
          clip: Option<Frame>,
      ) -> Result<(), Error> {
@@ -133,7 +134,7 @@ index 18ea8d4ee..0d2c0e61a 100644
          runtime_batch::front(frame, scene, batch)
      }
  
-@@ -380,6 +424,7 @@ impl Groups {
+@@ -391,6 +436,7 @@ impl Groups {
          batch: &mut Batch<'_>,
          sinks: bool,
          before: Option<usize>,
@@ -141,7 +142,7 @@ index 18ea8d4ee..0d2c0e61a 100644
          belongs: impl Fn(&drawing::ExitSample) -> bool,
      ) -> Result<(), Error> {
          for sample in scene
-@@ -398,6 +443,8 @@ impl Groups {
+@@ -409,6 +455,8 @@ impl Groups {
                  let Some(items) = record.items.get(source.items.clone()) else {
                      continue;
                  };
@@ -150,7 +151,7 @@ index 18ea8d4ee..0d2c0e61a 100644
                  let geometry = sample.geometry.filter(|_| items.iter().all(|item| {
                      matches!(&item.shape, Shape::Image(image) if image.radii == Default::default() && covers(&item.clip, &item.shape))
                  }));
-@@ -414,7 +461,7 @@ impl Groups {
+@@ -425,7 +473,7 @@ impl Groups {
                      && source.colors.is_empty()
                      && source.arrivals.is_empty()
                      && source.joined.is_empty()
@@ -159,7 +160,7 @@ index 18ea8d4ee..0d2c0e61a 100644
                  {
                      continue;
                  }
-@@ -583,16 +630,16 @@ impl Groups {
+@@ -606,16 +654,16 @@ impl Groups {
                      }
                      Ok(())
                  };
@@ -180,7 +181,7 @@ index 18ea8d4ee..0d2c0e61a 100644
                  }
                  let scale = pose.scale as f32;
                  if transformed {
-@@ -605,7 +652,7 @@ impl Groups {
+@@ -628,7 +676,7 @@ impl Groups {
                              soft::loom_turn_clip(x, y, w, h, a, b, c, d);
                          }
                      }
@@ -189,7 +190,7 @@ index 18ea8d4ee..0d2c0e61a 100644
                  }
                  if blur && !soft::loom_blur_end(pose.blur_radius as f32) {
                      return Err(Error::Effect);
-@@ -616,7 +663,7 @@ impl Groups {
+@@ -639,7 +687,7 @@ impl Groups {
      }
  }
  
@@ -198,7 +199,7 @@ index 18ea8d4ee..0d2c0e61a 100644
      let [item] = items else { return false };
      let Shape::Image(image) = &item.shape else { return false };
      let Some(geometry) = sample.geometry else { return false };
-@@ -645,7 +692,6 @@ fn shadowed_image(batch: &Batch<'_>, items: &[Item], sample: &drawing::ExitSampl
+@@ -668,7 +716,6 @@ fn shadowed_image(batch: &Batch<'_>, items: &[Item], sample: &drawing::ExitSampl
          let frame = t.bounds(shadow.frame);
          let frame = [frame.x + sample.pose.offset.x, frame.y + sample.pose.offset.y, frame.width, frame.height].map(|v| v as f32);
          let magnitude = (t.a * t.d).sqrt();
@@ -206,7 +207,7 @@ index 18ea8d4ee..0d2c0e61a 100644
          if opacity != 1. && super::layer::loom_fade_begin() {
              paint(frame, magnitude, 1.);
              if super::layer::loom_fade_end(opacity as f32) {
-@@ -673,7 +719,7 @@ fn shadowed_image(batch: &Batch<'_>, items: &[Item], sample: &drawing::ExitSampl
+@@ -696,7 +743,7 @@ fn shadowed_image(batch: &Batch<'_>, items: &[Item], sample: &drawing::ExitSampl
          (t.a / raster) as f32, 0., 0., (t.d / raster) as f32,
          (t.tx + sample.pose.offset.x) as f32,
          (t.ty + sample.pose.offset.y) as f32,
@@ -215,7 +216,7 @@ index 18ea8d4ee..0d2c0e61a 100644
      )
  }
  
-@@ -1032,6 +1078,7 @@ mod tests {
+@@ -1055,6 +1102,7 @@ mod tests {
              scroll_snap: [0.; 2],
              lenses: Vec::new(),
              joined: Vec::new(),
@@ -223,23 +224,23 @@ index 18ea8d4ee..0d2c0e61a 100644
              id: 7,
              items: 1..2,
              arrivals: Vec::new(),
-@@ -1078,6 +1125,7 @@ mod tests {
+@@ -1102,6 +1150,7 @@ mod tests {
              drops: Default::default(),
              shadow_alphas: Default::default(),
              joined: Vec::new(),
 +            alpha: 1.,
              id: 42,
              items: 0..1,
-             fades: Vec::new(),
-@@ -1165,6 +1213,7 @@ mod tests {
+             scales: Vec::new(),
+@@ -1190,6 +1239,7 @@ mod tests {
              scroll_snap: [0.; 2],
              lenses: Vec::new(),
              joined: Vec::new(),
 +            alpha: 1.,
              arrivals: Vec::new(),
              shadow_alphas: Default::default(),
-             fades: Vec::new(),
-@@ -1194,7 +1243,7 @@ mod tests {
+             scales: Vec::new(),
+@@ -1220,7 +1270,7 @@ mod tests {
          });
          host::begin(viewport, 1.);
          let mut batch = Batch::new(DisplayList::default(), false);
@@ -248,7 +249,7 @@ index 18ea8d4ee..0d2c0e61a 100644
          let direct = LoomBackdrop { blur: (blur * scale) as f32, opacity: 0.5, ..look };
          assert!(loom_backdrop(2., 2., 36., 36., 0., 0., 0., 0., direct, (&[][..]).into()));
          let built = host::end();
-@@ -1243,6 +1292,7 @@ mod tests {
+@@ -1269,6 +1319,7 @@ mod tests {
                      scroll_snap: shift(old),
                      lenses: Vec::new(),
                      joined: Vec::new(),
@@ -256,7 +257,7 @@ index 18ea8d4ee..0d2c0e61a 100644
                      id: 42,
                      items: 0..1,
                      arrivals: Vec::new(),
-@@ -1279,7 +1329,7 @@ mod tests {
+@@ -1306,7 +1357,7 @@ mod tests {
          host::begin(rect(0., 0., 64., 64.), 1.);
          let mut batch = Batch::new(DisplayList::default(), false);
          batch.scroll_snap = shift(new);
@@ -266,10 +267,10 @@ index 18ea8d4ee..0d2c0e61a 100644
          host::swap(&mut local);
          assert_eq!(built.items().len(), 1);
 diff --git a/rust/render/page_tests.rs b/rust/render/page_tests.rs
-index 336944965..22ac25d79 100644
+index 2bf67ddc0..faa7e76f8 100644
 --- a/rust/render/page_tests.rs
 +++ b/rust/render/page_tests.rs
-@@ -591,3 +591,48 @@ fn a_glyph_range_draws_only_its_part_of_the_text() {
+@@ -667,3 +667,48 @@ fn a_glyph_range_draws_only_its_part_of_the_text() {
          assert!(whole == back);
      }
  }
@@ -494,15 +495,15 @@ index ff94983a3..ec01b8c36 100644
                              stack.push((end as usize, transform, opacity));
                              opacity *= by;
 diff --git a/rust/render/tests/runtime.rs b/rust/render/tests/runtime.rs
-index 341af5182..910ebed78 100644
+index 341af5182..239707669 100644
 --- a/rust/render/tests/runtime.rs
 +++ b/rust/render/tests/runtime.rs
-@@ -2764,6 +2764,38 @@ ZStack(alignment: .topLeading) {{
+@@ -2764,6 +2764,46 @@ ZStack(alignment: .topLeading) {{
      }
  }
  
 +#[test]
-+fn a_view_that_leaves_while_it_grows_keeps_its_center_inside_moved_stacks() {
++fn a_growing_view_keeps_its_center_inside_moved_stacks_when_it_or_its_parent_leaves() {
 +    use loom_runtime::{page::{Page, Surface}, session::{Event, Input}};
 +    for (inner, outer, center) in [
 +        ("", "", [50., 40.]),
@@ -518,13 +519,21 @@ index 341af5182..910ebed78 100644
 +            Rect().fill("#ff0000").frame(width: 20, height: 20).keyframes(scale: [0, 1], duration: 1).transition("|fade/1/linear")
 +        }}
 +    }}.frame(width: 40, height: 40){inner}.margin(leading: 40, top: 30)
++    ZStack(alignment: .topLeading) {{
++        ZStack(alignment: .topLeading) {{
++            Rect().fill("#00ff00").frame(width: 20, height: 20).keyframes(scale: [0, 1], duration: 1)
++        }}.frame(width: 40, height: 40).transition("|fade/1/linear")
++    }}.frame(width: 40, height: 40){inner}.margin(leading: 40, top: 30)
 +}}.frame(width: 100, height: 100){outer}
 +"##);
 +        let bytes = compiled(&source);
 +        let mut surface = Surface { viewport: Size { width: 100., height: 100. }, now: 1., ..Surface::default() };
 +        let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut Room).unwrap();
 +        surface.now = 1.5;
-+        page.step(&[], &[], surface, &mut Room).unwrap();
++        let shown = page.step(&[], &[], surface, &mut Room).unwrap();
++        let sources = &shown.display.drawing().unwrap().exits.sources;
++        let children: Vec<_> = sources.iter().flat_map(|source| &source.scales).map(|(_, scale)| scale.sample(1.75)).collect();
++        assert_eq!(children, [Some((1.5, center))], "{inner} {outer}");
 +        page.step(&[Event::Set(SlotId(0), Input::Bool(false))], &[], surface, &mut Room).unwrap();
 +        surface.now = 1.75;
 +        let shown = page.step(&[], &[], surface, &mut Room).unwrap();
@@ -536,7 +545,7 @@ index 341af5182..910ebed78 100644
  #[test]
  fn last_transitioning_element_keeps_its_follower_order_while_exiting() {
      use loom_runtime::{
-@@ -3517,6 +3549,34 @@ HStack(spacing: 0) {
+@@ -3517,6 +3557,34 @@ HStack(spacing: 0) {
      assert!((control.width - 400.).abs() < 1e-6, "control={control:?}");
  }
  
@@ -598,7 +607,7 @@ index b5575f750..04be65af4 100644
          let mut at = self.layout.tree.n(e).parent;
          while at != NIL {
 diff --git a/rust/runtime/src/display/element_transition/exit_groups.rs b/rust/runtime/src/display/element_transition/exit_groups.rs
-index 3d6a5ddc5..9c71dd19a 100644
+index 5187e3e1e..6f4d7f5bc 100644
 --- a/rust/runtime/src/display/element_transition/exit_groups.rs
 +++ b/rust/runtime/src/display/element_transition/exit_groups.rs
 @@ -40,6 +40,7 @@ struct Place {
@@ -609,7 +618,7 @@ index 3d6a5ddc5..9c71dd19a 100644
      scale: Option<ExitScale>,
      motion: Option<ExitMotion>,
      host: Host,
-@@ -150,7 +151,8 @@ pub struct Sample {
+@@ -151,7 +152,8 @@ pub struct Sample {
  impl Sample {
      fn painted_at(&self, commands: &[Command]) -> usize {
          let end = || commands.iter().rev().find_map(|command| match command.step {
@@ -619,7 +628,7 @@ index 3d6a5ddc5..9c71dd19a 100644
              _ => None,
          });
          self.before.or_else(end).unwrap_or(commands.len())
-@@ -166,18 +168,26 @@ struct Active {
+@@ -167,18 +169,26 @@ struct Active {
      motion: Option<ExitMotion>,
      parent: Host,
      origin: [f64; 2],
@@ -647,7 +656,7 @@ index 3d6a5ddc5..9c71dd19a 100644
      pub sources: Vec<Source>,
      pub samples: Vec<Sample>,
      pub skipped: Vec<(u64, u32)>,
-@@ -185,12 +195,14 @@ pub struct ExitGroups {
+@@ -186,12 +196,14 @@ pub struct ExitGroups {
      active: Vec<OrderedExit>,
      places: Vec<Place>,
      places_sorted: bool,
@@ -664,28 +673,30 @@ index 3d6a5ddc5..9c71dd19a 100644
      screen: Option<(InstanceId, Size, Grid)>,
      time: f64,
      memory: memory::Memory,
-@@ -201,7 +213,7 @@ impl PageLayout {
+@@ -202,7 +214,7 @@ impl PageLayout {
          !self.entrances.styles.is_empty() || self.structural_animation > 0. || self.animates
      }
  
--    fn exit_scale(&self, command: &Command, element: u32, time: f64) -> Option<ExitScale> {
-+    fn exit_scale(&self, command: &Command, before: &[Command], element: u32, time: f64) -> Option<ExitScale> {
+-    fn exit_scale(&self, command: &Command, element: u32, time: f64, fill: Option<Frame>) -> Option<ExitScale> {
++    fn exit_scale(&self, command: &Command, before: &[Command], element: u32, time: f64, fill: Option<Frame>) -> Option<ExitScale> {
          if self.movers.motions.is_empty() {
              return None;
          }
-@@ -232,12 +244,13 @@ impl PageLayout {
+@@ -230,14 +242,18 @@ impl PageLayout {
+         {
              return None;
          }
-         let node = self.layout.tree.n(element);
--        let (frame, [x, y]) = (node.frame, self.content_origin(node.parent, true));
--        let center = [
--            t.tx + t.a * (x + frame.x + frame.width / 2.),
--            t.ty + t.d * (y + frame.y + frame.height / 2.),
--        ];
--        ExitScale::capture(track, time, center)
-+        let (frame, [x, y]) = (node.frame, self.content_origin(node.parent, false));
-+        let center = Affine::moved(x + frame.x + frame.width / 2., y + frame.y + frame.height / 2.).then(t);
-+        let center = before.iter().rev().fold(center, |center, outer| match outer.step {
+-        let [cx, cy] = if let Some(frame) = fill {
++        let [x, y] = if let Some(frame) = fill {
+             self.pivot(element, frame)
+         } else {
+             let node = self.layout.tree.n(element);
+-            let (frame, [x, y]) = (node.frame, self.content_origin(node.parent, true));
++            let (frame, [x, y]) = (node.frame, self.content_origin(node.parent, false));
+             [x + frame.x + frame.width / 2., y + frame.y + frame.height / 2.]
+         };
+-        ExitScale::capture(track, time, [t.tx + t.a * cx, t.ty + t.d * cy])
++        let center = before.iter().rev().fold(Affine::moved(x, y).then(t), |center, outer| match outer.step {
 +            Step::Group { effect: Effect::Transform(t), end } if end as usize > before.len() => center.then(t),
 +            _ => center,
 +        });
@@ -693,7 +704,7 @@ index 3d6a5ddc5..9c71dd19a 100644
      }
  
      fn exit_geometry(&self, element: u32, frame: Frame, commands: &[Command], departure: &Departure) -> Option<Box<ExitPlacement>> {
-@@ -490,7 +503,9 @@ impl ExitGroups {
+@@ -490,7 +506,9 @@ impl ExitGroups {
          self.samples.clear();
          self.waves.clear();
          self.skipped.clear();
@@ -704,7 +715,7 @@ index 3d6a5ddc5..9c71dd19a 100644
          self.sources.clear();
          self.places = Vec::new();
          self.places_sorted = true;
-@@ -501,6 +516,10 @@ impl ExitGroups {
+@@ -501,6 +519,10 @@ impl ExitGroups {
          self.memory.reset();
      }
  
@@ -715,7 +726,7 @@ index 3d6a5ddc5..9c71dd19a 100644
      pub(crate) fn leaves_from(&self, element: u32) -> bool {
          self.sources.iter().any(|source| source.host.is_some_and(|(host, _)| host == element))
              || self.samples.iter().any(|sample| sample.host == Some(element))
-@@ -519,7 +538,8 @@ impl ExitGroups {
+@@ -519,7 +541,8 @@ impl ExitGroups {
          self.samples.clear();
          self.skipped.clear();
          self.waves.clear();
@@ -725,7 +736,7 @@ index 3d6a5ddc5..9c71dd19a 100644
          let Some(stage) =
              stage.filter(|s| s.time.is_finite() && !s.reduces_motion && page.root() != NIL)
          else {
-@@ -545,6 +565,7 @@ impl ExitGroups {
+@@ -545,6 +568,7 @@ impl ExitGroups {
              && self.taken.is_empty()
              && self.taken_parts.is_empty()
          {
@@ -733,7 +744,7 @@ index 3d6a5ddc5..9c71dd19a 100644
              self.places.clear();
              self.places_sorted = true;
              self.memory.reset();
-@@ -560,6 +581,7 @@ impl ExitGroups {
+@@ -560,6 +584,7 @@ impl ExitGroups {
          for (_, _, arrival) in &mut self.taken_parts {
              *arrival = None;
          }
@@ -741,7 +752,7 @@ index 3d6a5ddc5..9c71dd19a 100644
          for source in self.memory.former.iter_mut().filter(|_| changed) {
              if self.active.len() >= LIMIT
                  || page.present(source.element, source.id)
-@@ -589,21 +611,19 @@ impl ExitGroups {
+@@ -589,21 +614,19 @@ impl ExitGroups {
                  motion: source.motion.take(),
                  parent: source.parent,
                  origin,
@@ -772,7 +783,7 @@ index 3d6a5ddc5..9c71dd19a 100644
                  self.taken.extend(page.matching.taker(source.element).map(|new| (source.id, new)));
                  for &(_, matched) in &source.matched {
                      if let Some(new) = page.matching.taker(matched)
-@@ -614,6 +634,13 @@ impl ExitGroups {
+@@ -614,6 +637,13 @@ impl ExitGroups {
                  }
              }
          }
@@ -786,7 +797,7 @@ index 3d6a5ddc5..9c71dd19a 100644
          self.active.retain_mut(|entry| {
              let exit = &mut entry.exit;
              let id = exit.id();
-@@ -655,7 +682,6 @@ impl ExitGroups {
+@@ -655,7 +685,6 @@ impl ExitGroups {
                              before: None,
                              scope: None,
                          });
@@ -794,7 +805,7 @@ index 3d6a5ddc5..9c71dd19a 100644
                      }
                  },
              ) && gone
-@@ -665,6 +691,7 @@ impl ExitGroups {
+@@ -665,6 +694,7 @@ impl ExitGroups {
              *wake = Some(wake.map_or(FRAME, |t| t.min(FRAME)));
          }
          if !tracks && self.samples.is_empty() && self.taken.is_empty() && self.taken_parts.is_empty() {
@@ -802,7 +813,7 @@ index 3d6a5ddc5..9c71dd19a 100644
              return;
          }
          places.clear();
-@@ -677,9 +704,9 @@ impl ExitGroups {
+@@ -677,9 +707,9 @@ impl ExitGroups {
          let mut open = std::mem::take(&mut self.open);
          pending.clear();
          open.clear();
@@ -814,7 +825,7 @@ index 3d6a5ddc5..9c71dd19a 100644
              let mut at = first;
              while at < end
                  && let Some(command) = commands.get(at)
-@@ -689,24 +716,23 @@ impl ExitGroups {
+@@ -689,24 +719,23 @@ impl ExitGroups {
                      Step::Group { end, .. } if end as usize > at => end as usize,
                      _ => at + 1,
                  };
@@ -849,7 +860,7 @@ index 3d6a5ddc5..9c71dd19a 100644
                  }
                  if start + 1 < at
                      && at <= end
-@@ -714,7 +740,7 @@ impl ExitGroups {
+@@ -714,7 +743,7 @@ impl ExitGroups {
                      && matches!(command.step, Step::Group { effect: Effect::Transform(_), .. })
                      && commands.get(start..at).is_some_and(only_shifts)
                  {
@@ -858,14 +869,11 @@ index 3d6a5ddc5..9c71dd19a 100644
                  }
                  if self.places.last().is_none_or(|last| last.scope != first || last.element != command.element) {
                      let (element, id) = (command.element, page.identity(command.element).0);
-@@ -737,10 +763,15 @@ impl ExitGroups {
+@@ -737,15 +766,21 @@ impl ExitGroups {
                      open.clear();
                      continue;
                  }
--                let fade = commands
--                    .get(start..at)
--                    .and_then(|steps| page.exit_fade(steps, now))
--                    .map(|fade| (start..at, fade));
+-                let scaling = commands.get(start..at).and_then(|steps| {
 +                let is_unseen = self.unseen.binary_search(&start).is_ok();
 +                let fade = if is_unseen {
 +                    page.movers.channel_track(command.element, Channel::Opacity).map(ExitOpacity::unseen)
@@ -874,11 +882,22 @@ index 3d6a5ddc5..9c71dd19a 100644
 +                };
 +                let fade = fade.map(|fade| (start..at, fade));
 +                let hidden = is_unseen.then_some(command.element);
-+                let command = commands.get(start + usize::from(is_unseen)).unwrap_or(command);
++                let shown = start + usize::from(is_unseen);
++                let command = commands.get(shown).unwrap_or(command);
++                let scaling = commands.get(shown..at).and_then(|steps| {
+                     let ([fill] | [_, fill]) = steps else { return None };
+                     let Step::Fill { shell, .. } = fill.step else { return None };
+-                    page.exit_scale(command, fill.element, now, Some(shell.frame))
++                    page.exit_scale(command, &commands[..start], fill.element, now, Some(shell.frame))
+                 });
+-                let fade = commands
+-                    .get(start..at)
+-                    .and_then(|steps| page.exit_fade(steps, now))
+-                    .map(|fade| (start..at, fade));
                  let color = commands.get(start..at).and_then(|steps| page.exit_color(steps, now)).map(|color| (start..at, color));
                  let kept = open.iter().zip(chain.iter().rev()).take_while(|((element, _), owner)| element == *owner).count();
                  open.truncate(kept);
-@@ -755,8 +786,9 @@ impl ExitGroups {
+@@ -763,8 +798,9 @@ impl ExitGroups {
                      }
                  }
                  for &element in chain.iter().rev().skip(kept) {
@@ -886,10 +905,10 @@ index 3d6a5ddc5..9c71dd19a 100644
 +                    let index = self.source(page, element, commands, (first, keeper), start..at, now);
                      if let Some(source) = index.and_then(|index| self.sources.get_mut(index)) {
 +                        source.is_unseen = hidden == Some(element);
-                         source.fades.extend(fade.clone());
-                         source.colors.extend(color.clone());
-                         if let Some(matched) = page.matched_owner(command.element, source.element) {
-@@ -776,27 +808,52 @@ impl ExitGroups {
+                         if command.element != source.element && let Some(scale) = &scaling {
+                             source.scales.push((start..at, scale.clone()));
+                         }
+@@ -787,27 +823,52 @@ impl ExitGroups {
          for &(at, id) in waves {
              let at = at as usize;
              for source in self.sources.iter_mut().filter(|source| (source.start..source.end).contains(&at)) {
@@ -947,7 +966,7 @@ index 3d6a5ddc5..9c71dd19a 100644
          for &(id, new) in &self.taken {
              let arrival = commands.iter().position(|command| command.element == new).unwrap_or(commands.len());
              self.samples.retain(|sample| sample.id != id || sample.painted_at(commands) <= arrival);
-@@ -835,7 +892,8 @@ impl ExitGroups {
+@@ -846,7 +907,8 @@ impl ExitGroups {
          let parent = page.layout.tree.host(element).map(|e| (e, page.identity(e).0));
          let parent_origin = parent.map_or([0.; 2], |(parent, _)| page.content_origin(parent, true));
          let frame = page.shown_frame_at(element, parent_origin);
@@ -957,19 +976,19 @@ index 3d6a5ddc5..9c71dd19a 100644
          let motion = if let Some(placement) = page.exit_geometry(element, frame, steps, &departure) {
              Some(ExitMotion::Geometry(placement))
          } else if !page.movers.motions.is_empty()
-@@ -847,9 +905,10 @@ impl ExitGroups {
+@@ -858,9 +920,10 @@ impl ExitGroups {
              None
          };
          self.sources.push(Source {
--            scale: page.exit_scale(steps.first()?, element, now),
-+            scale: page.exit_scale(steps.first()?, &commands[..range.start], element, now),
+-            scale: page.exit_scale(steps.first()?, element, now, None),
++            scale: page.exit_scale(steps.first()?, &commands[..range.start], element, now, None),
              motion,
              scope,
 +            is_unseen: false,
              host,
              parent,
              parent_origin,
-@@ -892,12 +951,66 @@ fn record_matched(matched: &mut Vec<(Range<usize>, u32)>, range: Range<usize>, e
+@@ -904,12 +967,66 @@ fn record_matched(matched: &mut Vec<(Range<usize>, u32)>, range: Range<usize>, e
      }
  }
  
@@ -1037,7 +1056,7 @@ index 3d6a5ddc5..9c71dd19a 100644
      let mut sibling = next.element;
      while let Some(outer) = page.layout.tree.host(sibling) {
 diff --git a/rust/runtime/src/display/keyframes.rs b/rust/runtime/src/display/keyframes.rs
-index e52df98fc..5f3b2a5c2 100644
+index 859f98e57..bcc81f04a 100644
 --- a/rust/runtime/src/display/keyframes.rs
 +++ b/rust/runtime/src/display/keyframes.rs
 @@ -660,6 +660,10 @@ impl ExitOpacity {
@@ -1052,7 +1071,7 @@ index e52df98fc..5f3b2a5c2 100644
          Some(
              track
 diff --git a/rust/runtime/src/display/mod.rs b/rust/runtime/src/display/mod.rs
-index bd6d1bd74..cdee36ddc 100644
+index ec575cee1..dcbf4b2db 100644
 --- a/rust/runtime/src/display/mod.rs
 +++ b/rust/runtime/src/display/mod.rs
 @@ -50,7 +50,7 @@ pub use flight::FlightGroup;
@@ -1061,7 +1080,7 @@ index bd6d1bd74..cdee36ddc 100644
  pub(crate) use element_transition::Entrances;
 -pub use element_transition::{Departure, ExitGroups, ExitSample};
 +pub use element_transition::{Departure, ExitGroups, ExitSample, ExitSource};
- pub use keyframes::ExitOpacity;
+ pub use keyframes::{ExitOpacity, ExitScale};
  pub use motion::ExitColor;
  pub use voice_blob::LeavingWave;
 diff --git a/rust/runtime/src/display/scene.rs b/rust/runtime/src/display/scene.rs

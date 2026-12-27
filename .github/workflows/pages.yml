@@ -44,6 +44,7 @@ jobs:
       - name: Rust
         run: |
           out=$PWD/out; mkdir -p "$out/lib" "$out/swiftlib" "$out/px"; cd tg/packages/Loom
+          (cd Devkit/gpui && cargo fetch --locked) 2>&1 | tail -1; (cd rust && cargo fetch --locked) 2>&1 | tail -1
           CARGO_TARGET_DIR=$out/gpui python3 -B rust/runtime-proof/native/build.py "$out/native" 2>&1 | tail -3; cp "$out/gpui/release/loom-proof-pixels" "$out/px/before"
           (cd rust && CARGO_TARGET_DIR=$out/rust cargo build --release --locked -p loom-runtime --example proof-session) 2>&1 | tail -2; df -h / | tail -1
       - uses: actions/download-artifact@v4

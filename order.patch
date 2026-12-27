@@ -1,8 +1,8 @@
 diff --git a/rust/runtime/src/display/element_transition/exit_groups.rs b/rust/runtime/src/display/element_transition/exit_groups.rs
-index 3d6a5ddc5..f0fd48679 100644
+index 5187e3e1e..24cc0c23d 100644
 --- a/rust/runtime/src/display/element_transition/exit_groups.rs
 +++ b/rust/runtime/src/display/element_transition/exit_groups.rs
-@@ -166,12 +166,19 @@ struct Active {
+@@ -167,12 +167,19 @@ struct Active {
      motion: Option<ExitMotion>,
      parent: Host,
      origin: [f64; 2],
@@ -23,7 +23,7 @@ index 3d6a5ddc5..f0fd48679 100644
      parent: Host,
      rank: usize,
  }
-@@ -188,7 +195,7 @@ pub struct ExitGroups {
+@@ -189,7 +196,7 @@ pub struct ExitGroups {
      pending: Vec<(usize, usize, Host, Host)>,
      chain: Vec<u32>,
      open: Vec<(u32, Option<usize>)>,
@@ -111,7 +111,7 @@ index 3d6a5ddc5..f0fd48679 100644
                      }
                  },
              ) && gone
-@@ -785,14 +797,24 @@ impl ExitGroups {
+@@ -796,14 +808,24 @@ impl ExitGroups {
          if !self.samples.is_empty() {
              self.places.sort_by_key(|place| place.start);
              self.places_sorted = true;
@@ -140,7 +140,7 @@ index 3d6a5ddc5..f0fd48679 100644
              }
          } else {
              self.places_sorted = self.places.len() <= 1;
-@@ -898,6 +920,20 @@ fn only_shifts(steps: &[Command]) -> bool {
+@@ -910,6 +932,20 @@ fn only_shifts(steps: &[Command]) -> bool {
      (by.a, by.b, by.c, by.d) == (1., 0., 0., 1.) && (next.element != *element || !dresses)
  }
  

@@ -1,9 +1,9 @@
 diff --git a/rust/render/exit_groups.rs b/rust/render/exit_groups.rs
-index 18ea8d4ee..349a0dfa2 100644
+index c9410bdea..8baab83f2 100644
 --- a/rust/render/exit_groups.rs
 +++ b/rust/render/exit_groups.rs
-@@ -237,6 +237,49 @@ pub(super) fn walk(
-             arrivals, drops, shadow_alphas, fades, colors, matched, saved: None,
+@@ -245,6 +245,50 @@ pub(super) fn walk(
+             arrivals, drops, shadow_alphas, scales, fades, colors, matched, saved: None,
          });
      }
 +    for source in sources().filter(|source| source.is_unseen) {
@@ -32,6 +32,7 @@ index 18ea8d4ee..349a0dfa2 100644
 +        lenses: batch.lenses.split_off(lenses),
 +        joined: batch.joined.split_off(joined).into_iter().map(|(_, lens)| lens).collect(),
 +        id: source.id,
++        scales: Vec::new(),
 +        fades: source.fades.iter().take(1).map(|(_, track)| (items.clone(), track.clone())).collect(),
 +        colors: source.colors.iter().filter(|(span, _)| *span == whole).map(|(_, track)| (items.clone(), track.clone())).collect(),
 +        matched: source.matched.iter().take(1).map(|&(_, element)| (items.clone(), element)).collect(),
@@ -52,7 +53,7 @@ index 18ea8d4ee..349a0dfa2 100644
      Ok(())
  }
  
-@@ -338,12 +381,10 @@ impl Groups {
+@@ -349,12 +393,10 @@ impl Groups {
          {
              self.previous
                  .retain(|(src, _)| scene.exits.samples.iter().any(|s| s.id == src.id));
@@ -226,7 +227,7 @@ index b5575f750..04be65af4 100644
          let mut at = self.layout.tree.n(e).parent;
          while at != NIL {
 diff --git a/rust/runtime/src/display/element_transition/exit_groups.rs b/rust/runtime/src/display/element_transition/exit_groups.rs
-index 3d6a5ddc5..b2b70fc21 100644
+index 5187e3e1e..ceee8c7db 100644
 --- a/rust/runtime/src/display/element_transition/exit_groups.rs
 +++ b/rust/runtime/src/display/element_transition/exit_groups.rs
 @@ -40,6 +40,7 @@ struct Place {
@@ -237,7 +238,7 @@ index 3d6a5ddc5..b2b70fc21 100644
      scale: Option<ExitScale>,
      motion: Option<ExitMotion>,
      host: Host,
-@@ -178,6 +179,7 @@ struct OrderedExit {
+@@ -179,6 +180,7 @@ struct OrderedExit {
  
  #[derive(Default)]
  pub struct ExitGroups {
@@ -245,14 +246,11 @@ index 3d6a5ddc5..b2b70fc21 100644
      pub sources: Vec<Source>,
      pub samples: Vec<Sample>,
      pub skipped: Vec<(u64, u32)>,
-@@ -737,10 +739,15 @@ impl ExitGroups {
+@@ -737,15 +739,21 @@ impl ExitGroups {
                      open.clear();
                      continue;
                  }
--                let fade = commands
--                    .get(start..at)
--                    .and_then(|steps| page.exit_fade(steps, now))
--                    .map(|fade| (start..at, fade));
+-                let scaling = commands.get(start..at).and_then(|steps| {
 +                let is_unseen = self.unseen.binary_search(&start).is_ok();
 +                let fade = if is_unseen {
 +                    page.movers.channel_track(command.element, Channel::Opacity).map(ExitOpacity::unseen)
@@ -261,19 +259,29 @@ index 3d6a5ddc5..b2b70fc21 100644
 +                };
 +                let fade = fade.map(|fade| (start..at, fade));
 +                let hidden = is_unseen.then_some(command.element);
-+                let command = commands.get(start + usize::from(is_unseen)).unwrap_or(command);
++                let shown = start + usize::from(is_unseen);
++                let command = commands.get(shown).unwrap_or(command);
++                let scaling = commands.get(shown..at).and_then(|steps| {
+                     let ([fill] | [_, fill]) = steps else { return None };
+                     let Step::Fill { shell, .. } = fill.step else { return None };
+                     page.exit_scale(command, fill.element, now, Some(shell.frame))
+                 });
+-                let fade = commands
+-                    .get(start..at)
+-                    .and_then(|steps| page.exit_fade(steps, now))
+-                    .map(|fade| (start..at, fade));
                  let color = commands.get(start..at).and_then(|steps| page.exit_color(steps, now)).map(|color| (start..at, color));
                  let kept = open.iter().zip(chain.iter().rev()).take_while(|((element, _), owner)| element == *owner).count();
                  open.truncate(kept);
-@@ -757,6 +764,7 @@ impl ExitGroups {
+@@ -765,6 +773,7 @@ impl ExitGroups {
                  for &element in chain.iter().rev().skip(kept) {
                      let index = self.source(page, element, commands, (first, host), start..at, now);
                      if let Some(source) = index.and_then(|index| self.sources.get_mut(index)) {
 +                        source.is_unseen = hidden == Some(element);
-                         source.fades.extend(fade.clone());
-                         source.colors.extend(color.clone());
-                         if let Some(matched) = page.matched_owner(command.element, source.element) {
-@@ -776,7 +784,7 @@ impl ExitGroups {
+                         if command.element != source.element && let Some(scale) = &scaling {
+                             source.scales.push((start..at, scale.clone()));
+                         }
+@@ -787,7 +796,7 @@ impl ExitGroups {
          for &(at, id) in waves {
              let at = at as usize;
              for source in self.sources.iter_mut().filter(|source| (source.start..source.end).contains(&at)) {
@@ -282,7 +290,7 @@ index 3d6a5ddc5..b2b70fc21 100644
                  if !around.iter().any(|c| c.step.is_layer() && matches!(c.step, Step::Group { end, .. } if end as usize > at)) {
                      source.waves.push(id);
                  }
-@@ -835,7 +843,8 @@ impl ExitGroups {
+@@ -846,7 +855,8 @@ impl ExitGroups {
          let parent = page.layout.tree.host(element).map(|e| (e, page.identity(e).0));
          let parent_origin = parent.map_or([0.; 2], |(parent, _)| page.content_origin(parent, true));
          let frame = page.shown_frame_at(element, parent_origin);
@@ -292,8 +300,8 @@ index 3d6a5ddc5..b2b70fc21 100644
          let motion = if let Some(placement) = page.exit_geometry(element, frame, steps, &departure) {
              Some(ExitMotion::Geometry(placement))
          } else if !page.movers.motions.is_empty()
-@@ -850,6 +859,7 @@ impl ExitGroups {
-             scale: page.exit_scale(steps.first()?, element, now),
+@@ -861,6 +871,7 @@ impl ExitGroups {
+             scale: page.exit_scale(steps.first()?, element, now, None),
              motion,
              scope,
 +            is_unseen: false,
@@ -301,7 +309,7 @@ index 3d6a5ddc5..b2b70fc21 100644
              parent,
              parent_origin,
 diff --git a/rust/runtime/src/display/keyframes.rs b/rust/runtime/src/display/keyframes.rs
-index e52df98fc..5f3b2a5c2 100644
+index 859f98e57..bcc81f04a 100644
 --- a/rust/runtime/src/display/keyframes.rs
 +++ b/rust/runtime/src/display/keyframes.rs
 @@ -660,6 +660,10 @@ impl ExitOpacity {
@@ -316,7 +324,7 @@ index e52df98fc..5f3b2a5c2 100644
          Some(
              track
 diff --git a/rust/runtime/src/display/mod.rs b/rust/runtime/src/display/mod.rs
-index bd6d1bd74..cdee36ddc 100644
+index ec575cee1..dcbf4b2db 100644
 --- a/rust/runtime/src/display/mod.rs
 +++ b/rust/runtime/src/display/mod.rs
 @@ -50,7 +50,7 @@ pub use flight::FlightGroup;
@@ -325,7 +333,7 @@ index bd6d1bd74..cdee36ddc 100644
  pub(crate) use element_transition::Entrances;
 -pub use element_transition::{Departure, ExitGroups, ExitSample};
 +pub use element_transition::{Departure, ExitGroups, ExitSample, ExitSource};
- pub use keyframes::ExitOpacity;
+ pub use keyframes::{ExitOpacity, ExitScale};
  pub use motion::ExitColor;
  pub use voice_blob::LeavingWave;
 diff --git a/rust/runtime/src/display/scene.rs b/rust/runtime/src/display/scene.rs
