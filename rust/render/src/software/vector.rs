@@ -41,22 +41,7 @@ impl Painter<'_> {
 
     /// A list drawn inside `part` with an opacity of its own.
     fn listed(&self, image: &mut PictureLayer, list: DisplayList<'_>, part: Edges, opacity: f32) -> Result<(), PaintError> {
-        let nested = Painter {
-            list,
-            runtime: self.runtime,
-            glyphs: self.glyphs,
-            pictures: self.pictures,
-            shades: None,
-            scale: self.scale,
-            fade: self.fade,
-            rounded_clip: self.rounded_clip,
-            transformed: self.transformed,
-            projected: self.projected,
-            depth: self.depth,
-            effects: self.effects,
-            flat_frost: self.flat_frost,
-            behind: self.behind,
-        };
+        let nested = self.listing(list);
         if opacity == 1. {
             return nested.draw(image, list.commands, part);
         }
