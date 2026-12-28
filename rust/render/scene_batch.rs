@@ -45,40 +45,6 @@ use loom_render::{
 const BLACK: Rgba = [0., 0., 0., 1.];
 const SOFT_LIGHT: u32 = 8;
 const SWEEP_STEPS: i32 = 12;
-const FADE_LEVELS: [f32; 32] = [
-    1.,
-    0.9939991,
-    0.98986334,
-    0.9839705,
-    0.97371566,
-    0.9578853,
-    0.94359815,
-    0.92174435,
-    0.8932198,
-    0.8596177,
-    0.81675625,
-    0.76926523,
-    0.71251494,
-    0.6503136,
-    0.5860215,
-    0.51709974,
-    0.45049283,
-    0.38620073,
-    0.3219086,
-    0.26139984,
-    0.20758662,
-    0.16472521,
-    0.12564716,
-    0.095347136,
-    0.069154054,
-    0.051433694,
-    0.04286141,
-    0.03428913,
-    0.025716847,
-    0.017144565,
-    0.008572282,
-    0.,
-];
 
 const FIRST_PROGRAM: u32 = 1 << 16;
 
@@ -3142,7 +3108,7 @@ impl Painter<'_> {
         };
         let at = (batch.hosted_depth == 0 && !self.scene.exits.sources.is_empty())
             .then(|| stage(|s| s.frame.items.len()));
-        let drawn = loom_backdrop(x, y, w, h, a, b, c, d, look, FADE_LEVELS.as_slice().into());
+        let drawn = loom_backdrop(x, y, w, h, a, b, c, d, look, loom_render::glass::FADE_LEVELS.as_slice().into());
         if let Some(at) = at
             && stage(|s| s.frame.items.get(at).is_some_and(|item| matches!(item.shape, host::Shape::Backdrop(_))))
         {
@@ -3175,7 +3141,7 @@ impl Frost {
             opacity: self.look.opacity.clamp(0., 1.) * opacity as f32,
             ..self.look
         };
-        loom_backdrop(x, y, w, h, a, b, c, d, look, FADE_LEVELS.as_slice().into())
+        loom_backdrop(x, y, w, h, a, b, c, d, look, loom_render::glass::FADE_LEVELS.as_slice().into())
     }
 }
 

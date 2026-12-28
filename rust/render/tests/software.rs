@@ -1772,7 +1772,7 @@ fn frosted_glass_samples_under_groups_and_matches_block_and_blur_limits() {
             quads: &[solid(0., 0., 9., 16., 0xff0000ff), solid(9., 0., 1., 16., 0x0000ffff)],
             glass: &[Glass {
                 shadow: false,
-                frost: Some(Frost { blur: 30., saturation: 1., brightness: 0., tone: 0, tint: 0 }),
+                frost: Some(Frost { blur: 30., saturation: 1., ..Default::default() }),
                 program: TableRange::default(),
                 panel: Quad {
                     shape: BoxShape { frame: Frame { x: 0., y: 0., width: 10., height: 16. }, ..Default::default() },
@@ -1795,7 +1795,7 @@ fn frosted_glass_samples_under_groups_and_matches_block_and_blur_limits() {
                 quads: &[solid(0., 0., 32., 16., 0xff0000ff), solid(32., 0., 32., 16., 0x0000ffff)],
                 glass: &[Glass {
                     shadow: false,
-                    frost: Some(Frost { blur, saturation: 1., brightness: 0., tone: 0, tint: 0 }),
+                    frost: Some(Frost { blur, saturation: 1., ..Default::default() }),
                     program: TableRange::default(),
                     panel: Quad {
                         shape: BoxShape { frame: Frame { x: 0., y: 0., width: 64., height: 16. }, ..Default::default() },
@@ -1809,4 +1809,66 @@ fn frosted_glass_samples_under_groups_and_matches_block_and_blur_limits() {
         .unwrap()
     };
     assert_eq!(capped(200.).bgra(), capped(300.).bgra());
+}
+
+#[test]
+fn a_backdrop_blurs_what_lies_below_and_is_a_plate_where_it_cannot() {
+    let draw = |modifier: &str, effects: bool| {
+        let source = format!(
+            r##"ZStack {{
+    HStack(spacing: 0) {{
+        Rect().fill("#FF0000").frame(width: 40, height: 64)
+        Rect().fill("#0000FF").frame(width: 40, height: 64)
+    }}.frame(width: 80, height: 64)
+    ZStack {{}}.frame(width: 48, height: 32){modifier}
+}}.frame(width: 80, height: 64)"##
+        );
+        let mut layout = page(&source, 80, 64);
+        let mut scene = Scene::default();
+        layout.scene(Size { width: 80., height: 64. }, Grid::default(), &mut scene);
+        let frame = Frame { width: 80., height: 64., ..Default::default() };
+        let drawing = SceneDrawing::new(&scene, frame, &(), &Display::default()).unwrap();
+        let surface = Surface { width: 80., height: 64., scale: 1., effects };
+        let image = paint(surface, drawing.list(), &drawing.content).unwrap();
+        move |x: usize, y: usize| image.bgra().as_chunks::<4>().0[y * 80 + x]
+    };
+    let (red, blue) = ([0, 0, 255, 255], [255, 0, 0, 255]);
+    let near = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 2);
+
+    let plain = draw(".backdrop(blur: 3)", true);
+    assert!(near(plain(39, 32), [111, 0, 144, 255]), "{:?}", plain(39, 32));
+    assert!(near(plain(17, 32), red) && near(plain(62, 32), blue));
+    assert_eq!([plain(39, 10), plain(40, 10)], [red, blue]);
+
+    let light = draw(r#".backdrop(material: "light")"#, true);
+    let [b, g, r, a] = light(17, 32);
+    assert!(a == 255 && r <= 0xf0 && g > 70 && b > 70, "{:?}", light(17, 32));
+    let tinted = draw(r##".backdrop(material: "menu", tint: "#00FF0080")"##, true);
+    assert!(tinted(17, 32)[1] > 125 && tinted(39, 32)[1] > 125, "{:?}", tinted(39, 32));
+
+    let fade = draw(r#".backdrop(material: "variableBlur", blur: 3, edgeSize: 20)"#, true);
+    assert!(near(fade(39, 18), plain(39, 18)), "{:?} {:?}", fade(39, 18), plain(39, 18));
+    assert!((17..47).all(|y| fade(39, y)[0] >= fade(39, y + 1)[0]));
+    assert!(near(fade(39, 47), red) && near(fade(40, 47), blue));
+    let rises = draw(r#".backdrop(material: "variableBlur", blur: 3, edgeSize: 20, fade: "top")"#, true);
+    assert!((16..48).all(|y| rises(39, y) == fade(39, 63 - y)));
+
+    let opacity = draw(".backdrop(blur: 3).opacity(0.5)", true);
+    assert!(near(opacity(39, 32), [55, 0, 200, 255]), "{:?}", opacity(39, 32));
+    let turned = draw(".backdrop(blur: 3).rotation(30)", true);
+    assert_eq!(turned(40, 32), draw(".backdrop(blur: 3)", false)(40, 32));
+    assert_eq!(draw(r#".backdrop(material: "variableBlur", blur: 3)"#, false)(39, 32), red);
+    let menu = draw(r#".backdrop(material: "menu", radius: 12)"#, false);
+    assert_eq!([menu(17, 17), menu(40, 32)], [red, [0xf6, 0xf6, 0xf6, 255]]);
+}
+
+#[test]
+fn a_backdrop_over_an_empty_place_stays_empty() {
+    let mut layout = page(r#"ZStack { ZStack {}.frame(width: 20, height: 20).backdrop(blur: 3) }.frame(width: 40, height: 40)"#, 40, 40);
+    let mut scene = Scene::default();
+    layout.scene(Size { width: 40., height: 40. }, Grid::default(), &mut scene);
+    let frame = Frame { width: 40., height: 40., ..Default::default() };
+    let drawing = SceneDrawing::new(&scene, frame, &(), &Display::default()).unwrap();
+    let image = paint(Surface { width: 40., height: 40., scale: 1., effects: true }, drawing.list(), &drawing.content).unwrap();
+    assert!(image.bgra().iter().all(|&v| v == 0));
 }

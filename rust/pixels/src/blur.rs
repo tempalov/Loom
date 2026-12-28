@@ -96,6 +96,33 @@ pub fn blur(pixels: &mut [f32], width: usize, height: usize, look: &Blur) -> boo
     true
 }
 
+pub fn blur_rows(
+    pixels: &mut [f32],
+    width: usize,
+    height: usize,
+    sigma: impl Fn(usize) -> f32,
+) -> bool {
+    if !is_full(pixels, width, height) {
+        return false;
+    }
+    let kernels: Vec<_> = (0..height).map(|row| kernel(sigma(row))).collect();
+    for (row, kernel) in pixels.chunks_exact_mut(width * 4).zip(&kernels) {
+        convolve(row, width, 1, true, kernel, true);
+    }
+    let rows = pixels.to_vec();
+    for (at, (row, kernel)) in pixels.chunks_exact_mut(width * 4).zip(&kernels).enumerate() {
+        let reach = kernel.len() / 2;
+        row.fill(0.0);
+        for (tap, weight) in kernel.iter().enumerate() {
+            let from = (at + tap).saturating_sub(reach).min(height - 1) * width * 4;
+            for (sum, value) in row.iter_mut().zip(&rows[from..]) {
+                *sum += value * weight;
+            }
+        }
+    }
+    true
+}
+
 pub fn kernel(sigma: f32) -> Vec<f32> {
     if !sigma.is_finite() || sigma <= 0.01 {
         return vec![1.0];

@@ -3,10 +3,10 @@ use crate::{
     Frame,
     geometry::{Affine, Edges},
     glass::{Frost, frost_step},
-    list::{Error, Glass, Quad},
+    list::{BoxShape, Error, Glass, Quad},
     picture_layer::{CornerClip, PictureLayer},
 };
-use loom_pixels::{Blur, Image, blur, bytes, polygon_coverage};
+use loom_pixels::{Blur, Image, blur, blur_rows, bytes, polygon_coverage};
 
 impl Painter<'_> {
     pub(super) fn glass(
@@ -22,9 +22,8 @@ impl Painter<'_> {
             self.box_shadow(image, shadow, clip)?;
         }
         if self.effects
-            && !self.flat_frost
             && let Some(frost) = glass.frost
-            && self.frost(image, glass.panel, frost, clip)?
+            && self.frost(image, glass.panel.shape, frost, clip, true)?
         {
             if glass.panel.border > 0. && glass.panel.border_color & 255 != 0 {
                 self.quad(image, Quad { color: 0, ..glass.panel }, clip)?;
@@ -34,7 +33,7 @@ impl Painter<'_> {
         self.quad(image, glass.panel, clip)
     }
 
-    fn backdrop(&self, image: &PictureLayer, box_rect: Edges) -> Result<Option<PictureLayer>, PaintError> {
+    fn below(&self, image: &PictureLayer, box_rect: Edges) -> Result<Option<PictureLayer>, PaintError> {
         let mut chain = Vec::new();
         let mut to_ancestor = Affine::IDENTITY;
         let mut cursor = self.behind;
@@ -75,14 +74,18 @@ impl Painter<'_> {
         Ok(Some(merged))
     }
 
-    fn frost(
+    pub(super) fn frost(
         &self,
         image: &mut PictureLayer,
-        panel: Quad,
+        shape: BoxShape,
         frost: Frost,
         clip: Edges,
+        opaque: bool,
     ) -> Result<bool, PaintError> {
-        let shape = self.shape(panel.shape)?;
+        if self.flat_frost {
+            return Ok(false);
+        }
+        let shape = self.shape(shape)?;
         let area = image.area().clone();
         let whole = Edges {
             left: area.columns.start as f64,
@@ -97,7 +100,7 @@ impl Painter<'_> {
         }
         let merged;
         let backdrop = if self.behind.is_some() {
-            let Some(layer) = self.backdrop(image, box_rect)? else {
+            let Some(layer) = self.below(image, box_rect)? else {
                 return Ok(false);
             };
             merged = layer;
@@ -113,7 +116,8 @@ impl Painter<'_> {
         let stride = (src_area.columns.end - src_area.columns.start) as usize;
         let src = backdrop.bgra().as_chunks::<4>().0;
         let sigma = (frost.blur * self.scale).min(400.) as f32;
-        let step = frost_step(sigma) as usize;
+        let fades = frost.edge != 0.;
+        let step = frost_step(if fades { sigma / 2. } else { sigma }) as usize;
         let sw = width.div_ceil(step).max(1);
         let sh = height.div_ceil(step).max(1);
         let mut pixels = vec![0.0f32; sw * sh * 4];
@@ -140,7 +144,17 @@ impl Painter<'_> {
                 }
             }
         }
-        if sigma > 0. {
+        let first = box_rect.top - shape.rect.top;
+        let points = (shape.rect.bottom - shape.rect.top) / self.scale;
+        let level = |row: usize| {
+            frost.level((first + (row as f64 + 0.5) * step as f64) / self.scale, points)
+        };
+        let small = sigma / step as f32;
+        if fades {
+            if !blur_rows(&mut pixels, sw, sh, |row| small * level(row)) {
+                return Err(Error::Geometry.into());
+            }
+        } else if sigma > 0. {
             let look = Blur {
                 radius: sigma,
                 radius_y: sigma,
@@ -156,18 +170,26 @@ impl Painter<'_> {
         }
         let [or, og, ob, oa] = frost.tone.to_be_bytes().map(|v| f32::from(v) / 255.);
         let [tr, tg, tb, ta] = frost.tint.to_be_bytes().map(|v| f32::from(v) / 255.);
+        let [dr, dg, db, da] = frost.darken.to_be_bytes().map(|v| f32::from(v) / 255.);
         let sat = frost.saturation as f32;
         let bright = frost.brightness as f32;
-        for pixel in pixels.as_chunks_mut::<4>().0 {
-            let denom = pixel[3].max(1e-6);
-            let [b, g, r] = [pixel[0] / denom, pixel[1] / denom, pixel[2] / denom];
-            let gray = r * 0.2126 + g * 0.7152 + b * 0.0722;
-            let shade = |c: f32, o: f32, t: f32| {
-                let v = (gray + (c - gray) * sat + bright).clamp(0., 1.);
-                let v = v + (o - v) * oa;
-                v + (t - v) * ta
-            };
-            *pixel = [shade(b, ob, tb), shade(g, og, tg), shade(r, or, tr), 1.];
+        for (row, line) in pixels.chunks_exact_mut(sw * 4).enumerate() {
+            let level = level(row);
+            let shown = level.max((small * level).min(1.));
+            for pixel in line.as_chunks_mut::<4>().0 {
+                let denom = pixel[3].max(1e-6);
+                let [b, g, r] = [pixel[0] / denom, pixel[1] / denom, pixel[2] / denom];
+                let gray = r * 0.2126 + g * 0.7152 + b * 0.0722;
+                let alpha = if opaque { 1. } else { pixel[3] * shown };
+                let shade = |c: f32, o: f32, d: f32, t: f32| {
+                    let v = (gray + (c - gray) * sat + bright).clamp(0., 1.);
+                    let v = v + (o - v) * oa;
+                    let v = v + (v.min(d) - v) * da;
+                    let v = v + (t - v) * ta;
+                    (if fades { c + (v - c) * level } else { v }) * alpha
+                };
+                *pixel = [shade(b, ob, db, tb), shade(g, og, dg, tg), shade(r, or, dr, tr), alpha];
+            }
         }
         let shaded = bytes(&pixels);
         let source = Image::new(&shaded, sw, sh, sw * 4).ok_or(Error::Geometry)?;

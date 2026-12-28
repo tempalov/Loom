@@ -4,7 +4,9 @@ use crate::desktop::{
     media::tests::exclusive,
     stage::Stage,
 };
-use loom_render::{drawing::Fade, runtime::Display};
+use loom_render::{
+    drawing::Fade, list::Surface, runtime::Display, scene_drawing::SceneDrawing, software,
+};
 
 const BLUR: u32 = 0;
 const PLATE: [f64; 4] = [0.2, 0.4, 0.6, 1.];
@@ -68,6 +70,70 @@ fn a_backdrop_is_a_plate_where_it_cannot_blur() {
     assert_eq!(found[1], [blur.clone(), vec![thin], vec![thin]]);
     assert_eq!(found[2], [vec![thin], vec![thin], vec![thin]]);
     assert_eq!(found[3], [blur, vec![], vec![]]);
+}
+
+#[test]
+fn a_backdrop_has_the_pixels_of_the_window_without_one() {
+    let _guard = exclusive();
+    let effects = loom_glass_supported();
+    set_window_effects(false);
+    let plain = BackdropFilter {
+        blur: 3.,
+        saturation: 1.,
+        brightness: 0.,
+        tone: [0.; 4],
+        darken: [0.; 4],
+        tint: [0.; 4],
+        cover: Cover::Plain(PLATE),
+        corner: 0.,
+    };
+    let looks = [
+        plain,
+        BackdropFilter { saturation: 2.2, brightness: 0.1, tone: [1., 1., 1., 0.3], darken: [0.8, 0.8, 0.8, 1.], ..plain },
+        BackdropFilter { saturation: 0.4, tint: [0., 1., 0., 0.5], ..plain },
+        BackdropFilter { cover: Cover::Fade(Fade { edge: 12., rises: false }), ..plain },
+        BackdropFilter { cover: Cover::Fade(Fade { edge: f64::INFINITY, rises: true }), ..plain },
+    ];
+    for filter in looks {
+        let mut scene = Scene::default();
+        let mut put = |step| scene.commands.push(drawing::Command { element: 0, instance: 0, step });
+        for (x, color) in [(0., [1., 0., 0., 1.]), (24., [0., 0.25, 1., 1.]), (40., [1., 1., 0., 1.])] {
+            let frame = Frame { x, y: 0., width: 64. - x, height: 64. };
+            put(Step::Fill { shell: Shell { frame, ..SHELL }, color });
+        }
+        put(Step::Backdrop { shell: SHELL, filter });
+        let mut local = Stage::default();
+        host::swap(&mut local);
+        let display = Display::default();
+        let input = RuntimeFrame { display: &display, resources: &() };
+        host::begin(super::super::rect(0., 0., 64., 64.), 1.);
+        let mut batch = Batch::new(DisplayList::default(), true);
+        page(&mut batch, input, &scene, Affine::IDENTITY, 1.).unwrap();
+        let drawn = host::end();
+        host::swap(&mut local);
+        let host::Shape::Image(window) = &drawn.items().last().unwrap().shape else { panic!("expected a picture") };
+        let window = window.data();
+        let window = window.as_bytes(0).unwrap().as_chunks::<4>().0;
+        let mut paint = || {
+            let frame = Frame { width: 64., height: 64., ..Default::default() };
+            let drawing = SceneDrawing::new(&scene, frame, &(), &display).unwrap();
+            let surface = Surface { width: 64., height: 64., scale: 1., effects: true };
+            let image = software::paint(surface, drawing.list(), &drawing.content).unwrap();
+            scene.commands.pop();
+            let rows = image.bgra().as_chunks::<4>().0.chunks_exact(64).skip(8).take(30);
+            rows.flat_map(|row| row[8..48].to_vec()).collect::<Vec<_>>()
+        };
+        let [alone, below] = [paint(), paint()];
+        assert_eq!([window.len(), below.len()], [alone.len(); 2]);
+        for ((over, below), alone) in window.iter().zip(&below).zip(&alone) {
+            let left = 255 - u32::from(over[3]);
+            for channel in 0..4 {
+                let shown = u32::from(over[channel]) + (u32::from(below[channel]) * left + 127) / 255;
+                assert!(shown.abs_diff(alone[channel].into()) <= 1, "{over:?} {below:?} {alone:?} {filter:?}");
+            }
+        }
+    }
+    set_window_effects(effects);
 }
 
 #[test]
