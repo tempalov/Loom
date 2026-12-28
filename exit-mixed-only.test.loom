@@ -1,4 +1,4 @@
-test "views leave inside containers with a fill of their own" {
+test "views leave inside containers that blend and turn" {
     advance(100)
     handle("hide")
     advance(16)
