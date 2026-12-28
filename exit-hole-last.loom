@@ -8,82 +8,98 @@ ZStack(alignment: .topLeading) {
         if shown {
             Rect().background("#ff6030").frame(width: 50, height: 50).offset(x: 10, y: 10).transition("|fade/0.4/linear")
         }
-    }.frame(width: 80, height: 80).rotation3D(40, axis: "Y", perspective: 400).margin(leading: 15, top: 20)
+        Rect().background("#000000").frame(width: 30, height: 30).cornerRadius(15).offset(x: 30, y: 30).blend("destinationOut")
+    }.frame(width: 80, height: 80).margin(leading: 15, top: 20)
     ZStack(alignment: .topLeading) {
         Rect().background("#3060ff").frame(width: 80, height: 80).opacity(0.8)
         Rect().background("#30ff60").frame(width: 20, height: 20).offset(x: 44, y: 44)
+        Rect().background("#000000").frame(width: 30, height: 30).cornerRadius(15).offset(x: 30, y: 30).blend("destinationOut")
         if shown {
             Rect().background("#ff6030").frame(width: 50, height: 50).offset(x: 10, y: 10).transition("|shrink@0.4/0.4/linear")
         }
-    }.frame(width: 80, height: 80).rotation3D(-35, axis: "X", perspective: 300).margin(leading: 140, top: 20)
+    }.frame(width: 80, height: 80).margin(leading: 140, top: 20)
     ZStack(alignment: .topLeading) {
         Rect().background("#3060ff").frame(width: 80, height: 80).opacity(0.8)
         Rect().background("#30ff60").frame(width: 20, height: 20).offset(x: 44, y: 44)
         if shown {
             Rect().background("#ff6030").frame(width: 50, height: 50).offset(x: 10, y: 10).transition("|fade/0.4/linear")
         }
-    }.frame(width: 80, height: 80).rotation3D(40, axis: "Y", perspective: 400).opacity(0.6).margin(leading: 265, top: 20)
-    ZStack(alignment: .topLeading) {
-        Rect().background("#3060ff").frame(width: 80, height: 80).opacity(0.8)
-        Rect().background("#30ff60").frame(width: 20, height: 20).offset(x: 44, y: 44)
-        if shown {
-            Rect().background("#ff6030").frame(width: 50, height: 50).offset(x: 10, y: 10).transition("|shrink@0.4/0.4/linear")
-        }
-    }.frame(width: 80, height: 80).rotation3D(40, axis: "Y", perspective: 400).scale(0.7).margin(leading: 15, top: 145)
+        Rect().background("#000000").frame(width: 30, height: 30).cornerRadius(15).offset(x: 30, y: 30).blend("sourceOut")
+    }.frame(width: 80, height: 80).margin(leading: 265, top: 20)
     ZStack(alignment: .topLeading) {
         Rect().background("#3060ff").frame(width: 80, height: 80).opacity(0.8)
         Rect().background("#30ff60").frame(width: 20, height: 20).offset(x: 44, y: 44)
         if shown {
             Rect().background("#ff6030").frame(width: 50, height: 50).offset(x: 10, y: 10).transition("|fade/0.4/linear")
         }
-    }.frame(width: 80, height: 80).rotation3D(40, axis: "Y", perspective: 400).rotation(20).margin(leading: 140, top: 145)
+        Rect().background("#000000").frame(width: 20, height: 20).cornerRadius(10).offset(x: 50, y: 50).blend("copy")
+    }.frame(width: 80, height: 80).margin(leading: 15, top: 145)
     ZStack(alignment: .topLeading) {
         Rect().background("#3060ff").frame(width: 80, height: 80).opacity(0.8)
         Rect().background("#30ff60").frame(width: 20, height: 20).offset(x: 44, y: 44)
         if shown {
             Rect().background("#ff6030").frame(width: 50, height: 50).offset(x: 10, y: 10).transition("|shrink@0.4/0.4/linear")
         }
-    }.frame(width: 80, height: 80).rotation3D(40, axis: "Y", perspective: 400).mask("circle").margin(leading: 265, top: 145)
-    ZStack(alignment: .topLeading) {
-        Rect().frame(width: 80, height: 80)
-        Rect().background("#30ff60").frame(width: 20, height: 20).offset(x: 44, y: 44)
-        if shown {
-            Rect().background("#ff6030").frame(width: 50, height: 50).offset(x: 10, y: 10).transition("|fade/0.4/linear")
-        }
-    }.frame(width: 80, height: 80).background("#3060ff").cornerRadius(16).clip().rotation3D(40, axis: "Y", perspective: 400).margin(leading: 15, top: 270)
-    ZStack(alignment: .topLeading) {
-        Rect().background("#3060ff").frame(width: 80, height: 80).opacity(0.8)
-        Rect().background("#30ff60").frame(width: 20, height: 20).offset(x: 44, y: 44)
-        if shown {
-            Rect().background("#ff6030").frame(width: 50, height: 50).offset(x: 10, y: 10).transition("|shrink@0.4/0.4/linear")
-        }
-    }.frame(width: 80, height: 80).rotation3D(180, axis: "Y", perspective: 400).margin(leading: 140, top: 270)
+        Rect().background("#000000").frame(width: 30, height: 30).cornerRadius(15).offset(x: 30, y: 30).blend("destinationOut")
+    }.frame(width: 80, height: 80).opacity(0.6).margin(leading: 140, top: 145)
     ZStack(alignment: .topLeading) {
         Rect().background("#3060ff").frame(width: 80, height: 80).opacity(0.8)
         Rect().background("#30ff60").frame(width: 20, height: 20).offset(x: 44, y: 44)
         if shown {
             Rect().background("#ff6030").frame(width: 50, height: 50).offset(x: 10, y: 10).transition("|fade/0.4/linear")
         }
-    }.frame(width: 80, height: 80).rotation3D(30, axis: "Y", perspective: 0).margin(leading: 265, top: 270)
-    ZStack(alignment: .topLeading) {
-        Rect().background("#3060ff").frame(width: 80, height: 80).opacity(0.8)
-        Rect().background("#30ff60").frame(width: 20, height: 20).offset(x: 44, y: 44)
-        if shown {
-            Rect().background("#ff6030").frame(width: 50, height: 50).offset(x: 10, y: 10).transition("|shrink@0.4/0.4/linear")
-        }
-    }.frame(width: 80, height: 80).rotation3D(40, axis: "Y", perspective: 400).shadow(color: "#ffffff", radius: 6, x: 2, y: 3, opacity: 0.8, path: false).margin(leading: 15, top: 395)
+        Rect().background("#000000").frame(width: 30, height: 30).cornerRadius(15).offset(x: 30, y: 30).blend("destinationOut")
+    }.frame(width: 80, height: 80).background("#3060ff").cornerRadius(16).clip().margin(leading: 265, top: 145)
     ZStack(alignment: .topLeading) {
         Rect().background("#3060ff").frame(width: 80, height: 80).opacity(0.8)
         Rect().background("#30ff60").frame(width: 20, height: 20).offset(x: 44, y: 44)
         if shown {
             Rect().background("#ff6030").frame(width: 50, height: 50).offset(x: 10, y: 10).transition("|fade/0.4/linear")
         }
-    }.frame(width: 80, height: 80).rotation3D(40, axis: "Y", perspective: 400).offset(x: 3.5, y: 2).margin(leading: 140, top: 395)
+        Rect().background("#000000").frame(width: 30, height: 30).cornerRadius(15).offset(x: 30, y: 30).blend("destinationOut")
+    }.frame(width: 80, height: 80).mask("circle").margin(leading: 15, top: 270)
     ZStack(alignment: .topLeading) {
         Rect().background("#3060ff").frame(width: 80, height: 80).opacity(0.8)
         Rect().background("#30ff60").frame(width: 20, height: 20).offset(x: 44, y: 44)
         if shown {
             Rect().background("#ff6030").frame(width: 50, height: 50).offset(x: 10, y: 10).transition("|shrink@0.4/0.4/linear")
         }
-    }.frame(width: 80, height: 80).scale(x: -1, y: 1).rotation3D(40, axis: "Y", perspective: 400).margin(leading: 265, top: 395)
-}.fillWidth().fillHeight().background("#202020")
+        Rect().background("#000000").frame(width: 30, height: 30).cornerRadius(15).offset(x: 30, y: 30).blend("destinationOut")
+    }.frame(width: 80, height: 80).scale(0.7).margin(leading: 140, top: 270)
+    ZStack(alignment: .topLeading) {
+        Rect().background("#3060ff").frame(width: 80, height: 80).opacity(0.8)
+        Rect().background("#30ff60").frame(width: 20, height: 20).offset(x: 44, y: 44)
+        if shown {
+            Rect().background("#ff6030").frame(width: 50, height: 50).offset(x: 10, y: 10).transition("|fade/0.4/linear")
+        }
+        if shown {
+            Rect().background("#000000").frame(width: 30, height: 30).cornerRadius(15).offset(x: 30, y: 30).blend("destinationOut")
+        }
+    }.frame(width: 80, height: 80).margin(leading: 265, top: 270)
+    ZStack(alignment: .topLeading) {
+        Rect().background("#3060ff").frame(width: 80, height: 80).opacity(0.8)
+        Rect().background("#30ff60").frame(width: 20, height: 20).offset(x: 44, y: 44)
+        if shown {
+            Rect().background("#ff6030").frame(width: 50, height: 50).offset(x: 10, y: 10).transition("|fade/0.4/linear")
+        }
+        if !shown {
+            Rect().background("#000000").frame(width: 30, height: 30).cornerRadius(15).offset(x: 30, y: 30).blend("destinationOut")
+        }
+    }.frame(width: 80, height: 80).margin(leading: 15, top: 395)
+    ZStack(alignment: .topLeading) {
+        Rect().background("#3060ff").frame(width: 80, height: 80).opacity(0.8)
+        Rect().background("#30ff60").frame(width: 20, height: 20).offset(x: 44, y: 44)
+        if shown {
+            Rect().background("#ff6030").frame(width: 50, height: 50).offset(x: 10, y: 10).transition("|shrink@0.4/0.4/linear")
+        }
+        Rect().background("#000000").frame(width: 30, height: 30).cornerRadius(15).offset(x: 30, y: 30).blend("destinationOut")
+    }.frame(width: 80, height: 80).rotation(20).margin(leading: 140, top: 395)
+    ZStack(alignment: .topLeading) {
+        Rect().background("#3060ff").frame(width: 80, height: 80).opacity(0.8)
+        Rect().background("#30ff60").frame(width: 20, height: 20).offset(x: 44, y: 44)
+        if shown {
+            Rect().background("#ff6030").frame(width: 50, height: 50).offset(x: 10, y: 10).transition("|fade/0.4/linear")
+        }
+        Rect().background("#000000").frame(width: 30, height: 30).cornerRadius(15).offset(x: 30, y: 30).opacity(0.5).blend("destinationOut")
+    }.frame(width: 80, height: 80).shadow(color: "#ffffff", radius: 6, x: 2, y: 3, opacity: 0.8, path: false).margin(leading: 265, top: 395)
+}.frame(width: 400, height: 520)

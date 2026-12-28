@@ -1,0 +1,247 @@
+diff --git a/rust/bridge/src/mac_display/leaving_tests.rs b/rust/bridge/src/mac_display/leaving_tests.rs
+index a6a54197e..742854c24 100644
+--- a/rust/bridge/src/mac_display/leaving_tests.rs
++++ b/rust/bridge/src/mac_display/leaving_tests.rs
+@@ -174,7 +174,7 @@ fn a_view_that_leaves_stays_under_the_mask_of_its_parent() {
+ 
+ #[test]
+ fn a_view_that_leaves_keeps_the_look_of_its_parent() {
+-    for look in [r##"shadow(color: "#0000ff", radius: 3, x: 0, y: 0, opacity: 1, path: false)"##, "alphaMorphology(radius: 3)", r#"rotation3D(60, axis: "Y", perspective: 400)"#] {
++    for look in [r##"shadow(color: "#0000ff", radius: 3, x: 0, y: 0, opacity: 1, path: false)"##, "alphaMorphology(radius: 3)", r#"rotation3D(60, axis: "Y", perspective: 400)"#, r#"blend("plusL")"#] {
+         for other in ["", &red("33")] {
+             let shown = page(&format!(r#"ZStack {{ {other} if shown {{ {}.transition("|fade/1/linear") }} }}.frame(width: 60, height: 60).{look}"#, red("ff")));
+             let path = shown.path(shown.colored(1.)[0]);
+diff --git a/rust/render/exit_groups.rs b/rust/render/exit_groups.rs
+index 0375a7dd6..9ec24ffb2 100644
+--- a/rust/render/exit_groups.rs
++++ b/rust/render/exit_groups.rs
+@@ -325,7 +325,7 @@ pub(super) fn walk(
+         }
+     }
+     batch.keeps_wholes = keeps_wholes;
+-    if !even(batch.exit_space) {
++    if !batch.exit_space.straight() {
+         return Ok(());
+     }
+     let boundary = |cut: usize| cuts.binary_search(&cut).ok().and_then(|at| boundaries.get(at)).ok_or(Error::Group);
+@@ -790,8 +790,8 @@ impl Groups {
+                     }))
+                 };
+                 let placement = |delta: drawing::Affine| {
+-                    let shift = |by: f64, factor: f64, start: f64| by * from.a + (1. - factor) * start;
+-                    drawing::Affine { tx: shift(delta.tx, delta.a, from.tx), ty: shift(delta.ty, delta.d, from.ty), ..delta }
++                    let shift = |by: f64, factor: f64, start: f64| by + (1. - factor) * start;
++                    drawing::Affine { tx: shift(delta.tx * from.a, delta.a, from.tx), ty: shift(delta.ty * from.d, delta.d, from.ty), ..delta }
+                 };
+                 let reaches_corner = geometry.map_or(reaches_corner, |geometry| {
+                     if batch.depth == 0 || !is_even { return false; }
+@@ -1057,7 +1057,7 @@ impl Groups {
+ }
+ 
+ fn placed(from: Affine, pose: Pose, [x, y]: [f64; 2], to: Affine) -> Affine {
+-    let inner = Affine { a: 1. / from.a, d: 1. / from.a, tx: -from.tx / from.a, ty: -from.ty / from.a, ..Affine::IDENTITY };
++    let inner = Affine { a: 1. / from.a, d: 1. / from.d, tx: -from.tx / from.a, ty: -from.ty / from.d, ..Affine::IDENTITY };
+     let pose = Affine {
+         a: pose.scale,
+         d: pose.scale,
+diff --git a/rust/render/page_tests.rs b/rust/render/page_tests.rs
+index 82e76075a..bc394de1a 100644
+--- a/rust/render/page_tests.rs
++++ b/rust/render/page_tests.rs
+@@ -2006,6 +2006,42 @@ fn a_view_leaves_inside_a_small_or_turned_container() {
+     near(leave([1., 90.], [1., 90.], [0.5, 0.]), small);
+ }
+ 
++#[test]
++fn a_view_leaves_inside_a_container_that_blends() {
++    use loom_render::runtime::{PageEvent, SlotId, StateInput};
++
++    let hex = concat!(
++        "4c4f4f4d040008000573686f776e072330303030666607233030666630300e7c666164652f312f6c696e65617207236666303030",
++        "300a746f704c656164696e6705706c75734c000101020001010100000b110003110005020a0003780b0003280011000411000503",
++        "0a0003280b000328330005040013000001010f00012601000102110003110005050a0003080b00030800020004020005060a0003",
++        "280b00032856000507020304110004110005030a0003280b000328330005040013000001060f0001260100010702000502000506",
++        "0a0003280b00032856000507690003280108020003020005060a0003780b000328030005090a00000700",
++    );
++    let bytes: Vec<_> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
++    let _guard = media::tests::exclusive();
++    let mut capture = Capture::open(60., 20., 1.).unwrap();
++    let mut surface = PageSurface { viewport: Size { width: 60., height: 20. }, ..Default::default() };
++    let mut host = NativeHost::default();
++    let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut host).unwrap();
++    let mut native = NativePage::default();
++    let mut shown = |is_shown, now| {
++        surface.now = now;
++        let snapshot = page.step(&[PageEvent::Set(SlotId(0), StateInput::Bool(is_shown))], &[], surface, &mut host).unwrap();
++        let scene = native.proof_scene(&snapshot).unwrap();
++        capture.render(scene.revision(), Input::Runtime(scene.frame())).unwrap();
++        let picture = capture.expose().unwrap();
++        [10, 30, 50].map(|x| picture.get_pixel(x, 10).0).map(|[r, g, b, _]| [r, g, b])
++    };
++    let near = |shown: [[u8; 3]; 3], expected: [[u8; 3]; 3]| {
++        let mut colors = shown.as_flattened().iter().zip(expected.as_flattened());
++        assert!(colors.all(|(a, b)| a.abs_diff(*b) <= 1), "{shown:?} {expected:?}");
++    };
++    shown(true, 1.);
++    near(shown(true, 2.), [[0, 255, 255], [0, 255, 255], [0, 0, 255]]);
++    shown(false, 3.);
++    near(shown(false, 3.5), [[0, 128, 255], [0, 128, 255], [0, 0, 255]]);
++}
++
+ #[test]
+ fn a_view_leaves_inside_a_container_that_leans_back() {
+     use loom_render::runtime::{PageEvent, SlotId, StateInput};
+diff --git a/rust/render/scene_batch.rs b/rust/render/scene_batch.rs
+index eb1082eb7..b155f6e85 100644
+--- a/rust/render/scene_batch.rs
++++ b/rust/render/scene_batch.rs
+@@ -1048,6 +1048,7 @@ impl Painter<'_> {
+         match look.mix {
+             None => self.softened(batch, range, canvas, &look),
+             Some(Mixing::Mode { index, linear }) => {
++                let holds = self.scene.exits.leaves_from(look.own);
+                 let mixes_fill = |step| match step {
+                     Step::Fill { .. } => true,
+                     Step::Shade { gradient, .. } => {
+@@ -1059,6 +1060,7 @@ impl Painter<'_> {
+                 };
+                 if let [command] = self.scene.commands[range.clone()]
+                     && mixes_fill(command.step)
++                    && !holds
+                     && !look.fades
+                     && look.blur == 0.
+                     && look.deep.is_none()
+@@ -1083,7 +1085,9 @@ impl Painter<'_> {
+                     fades: false,
+                     ..look
+                 };
++                let before = batch.sources.len();
+                 self.softened(batch, range, inner, &plain)?;
++                super::exit_groups::preserve(&mut batch.sources[before..]);
+                 layer::loom_mix_end(index, linear, canvas.alpha as f32);
+                 Ok(())
+             }
+@@ -1099,7 +1103,9 @@ impl Painter<'_> {
+                     } else {
+                         solid
+                     };
++                    let before = batch.sources.len();
+                     self.softened(batch, range.clone(), ink, &look)?;
++                    super::exit_groups::preserve(&mut batch.sources[before..]);
+                     let kind = if mix == Mixing::SourceOut { 3 } else { 2 };
+                     if !host::loom_group_end(kind, 1.) {
+                         return Err(Error::Effect);
+@@ -1387,7 +1393,9 @@ impl Painter<'_> {
+                 let is_radial = self.layout.is_some_and(|layout| layout.layout.tree.n(command.element).kind == Kind::RadialProgress);
+                 let (inner, opacity) = if is_radial { (Canvas { alpha: 1., ..canvas }, canvas.alpha) } else { (canvas, 1.) };
+                 if area.width > 0. && area.height > 0. && grouped(batch, area, true).is_some() {
+-                    self.walk(batch, body, inner)?;
++                    let before = batch.sources.len();
++                    super::exit_groups::walk(batch, self.scene, body, inner.alpha, |batch, range| self.walk(batch, range, inner))?;
++                    super::exit_groups::preserve(&mut batch.sources[before..]);
+                     if !host::loom_group_end(1, opacity as f32) {
+                         return Err(Error::Effect);
+                     }
+diff --git a/rust/runtime/src/display/element_transition/exit_groups.rs b/rust/runtime/src/display/element_transition/exit_groups.rs
+index 0c4eed0db..fddd49a7e 100644
+--- a/rust/runtime/src/display/element_transition/exit_groups.rs
++++ b/rust/runtime/src/display/element_transition/exit_groups.rs
+@@ -957,8 +957,7 @@ impl ExitGroups {
+                 if start + 1 < at
+                     && at <= end
+                     && pending.len() < LIMIT
+-                    && matches!(command.step, Step::Group { effect: Effect::Transform(_), .. })
+-                    && commands.get(start..at).is_some_and(only_shifts)
++                    && commands.get(start..at).is_some_and(|steps| only_shifts(steps) || holds_cut(steps))
+                 {
+                     pending.push((start + 1, at, host, Some((command.element, 0)), keeper));
+                 }
+@@ -1173,10 +1172,12 @@ impl ExitGroups {
+                 if Some(view.0) == sample.host { found.inside } else { own.filter(|_| found.host == sample.host) }
+             };
+             let at = |index: u32| self.places.get(index as usize).map(|place| (place.start, place.scope));
++            let parent = entry.order.parent.map(|(parent, _)| parent);
++            let views = trail.views.iter().filter(|&&(e, _)| !page.effects.cuts(e) || tree.host(e) != parent);
+             let before = match trail.parent {
+                 Some((host, _)) => {
+                     let any = |e: u32| self.found.get(e as usize).filter(|found| found.round == round && found.host == sample.host).map(|found| found.any);
+-                    trail.views.iter().find_map(|view| place(view).and_then(|_| any(view.0))).and_then(at).or_else(|| {
++                    views.clone().find_map(|view| place(view).and_then(|_| any(view.0))).and_then(at).or_else(|| {
+                         let next = self.beyond.first(page, host, sample.host, any);
+                         let over = trail.over.iter().find_map(|&(element, id, count)| {
+                             let place = self.places.get(own(&(element, id), true)? as usize)?;
+@@ -1185,7 +1186,7 @@ impl ExitGroups {
+                         next.and_then(at).into_iter().chain(over).min()
+                     })
+                 }
+-                None => trail.views.iter().find_map(|view| own(view, false)).and_then(at),
++                None => views.clone().find_map(|view| own(view, false)).and_then(at),
+             };
+             (sample.before, sample.scope) = before.unzip();
+             entry.place = (sample.before.unwrap_or(usize::MAX), false);
+@@ -1340,10 +1341,9 @@ fn dressed(steps: &[Command]) -> Option<Look> {
+                 is_turned = (by.a, by.b, by.c, by.d) != (1., 0., 0., 1.);
+                 (is_dressed, is_clear) = (is_turned, !is_turned);
+             }
+-            Effect::Mix(_) if is_turned => return None,
+             Effect::Project { .. } => (is_dressed, is_turned, is_clear) = (true, true, false),
+             Effect::Opacity(by) => (is_dressed, is_clear) = (true, is_clear && *by == 1.),
+-            Effect::Blur(_) | Effect::Shadow { .. } | Effect::AlphaFilter(_) | Effect::Shader { .. } => (is_dressed, is_clear) = (true, false),
++            Effect::Mix(_) | Effect::Blur(_) | Effect::Shadow { .. } | Effect::AlphaFilter(_) | Effect::Shader { .. } => (is_dressed, is_clear) = (true, false),
+             Effect::Mask { kind, stencil, .. } => {
+                 (is_dressed, is_clear) = (true, false);
+                 if *kind == MaskKind::Content {
+@@ -1386,10 +1386,14 @@ fn own_clip(steps: &[Command], own: u32, start: usize, mut at: usize) -> Option<
+ 
+ fn only_shifts(steps: &[Command]) -> bool {
+     let [Command { step: Step::Group { effect: Effect::Transform(by), .. }, element, .. }, next, ..] = steps else { return false };
+-    let dresses = matches!(next.step, Step::Group { effect, .. } if effect.is_look() || matches!(effect, Effect::Mix(_)));
++    let dresses = matches!(next.step, Step::Group { effect, .. } if effect.is_look());
+     (by.a, by.b, by.c, by.d) == (1., 0., 0., 1.) && (next.element != *element || !dresses)
+ }
+ 
++fn holds_cut(steps: &[Command]) -> bool {
++    matches!(steps, [Command { step: Step::Group { effect: Effect::Composite(_), .. }, .. }, ..])
++}
++
+ fn arrange(samples: &mut [Sample], orders: &[Order]) {
+     let place = |sample: &Sample| (sample.host, sample.scope, sample.before);
+     let mut order: Vec<_> = (0..samples.len()).filter(|&at| !samples[at].sinks).collect();
+diff --git a/rust/runtime/src/display/scene.rs b/rust/runtime/src/display/scene.rs
+index d1deb831c..16665fa7a 100644
+--- a/rust/runtime/src/display/scene.rs
++++ b/rust/runtime/src/display/scene.rs
+@@ -128,7 +128,7 @@ pub enum Effect {
+ 
+ impl Effect {
+     pub fn is_look(&self) -> bool {
+-        matches!(self, Self::Project { .. } | Self::AlphaFilter(_) | Self::Opacity(_) | Self::Blur(_) | Self::Shader { .. } | Self::Shadow { .. } | Self::Mask { .. })
++        matches!(self, Self::Project { .. } | Self::Mix(_) | Self::AlphaFilter(_) | Self::Opacity(_) | Self::Blur(_) | Self::Shader { .. } | Self::Shadow { .. } | Self::Mask { .. })
+     }
+ }
+ 
+@@ -3008,8 +3008,7 @@ impl Traversal<'_> {
+ 
+     fn holds_cut(&self, e: u32, depth: usize) -> bool {
+         depth < MAX_DEPTH && self.layout.tree.children(e).iter().any(|&child| {
+-            let mixing = self.effects.get(&child).and_then(|fx| fx.mixing);
+-            matches!(mixing, Some(Mixing::Copy | Mixing::SourceOut | Mixing::DestinationOut))
++            self.effects.cuts(child)
+                 || self.layout.tree.n(child).kind.transparent() && self.holds_cut(child, depth + 1)
+         })
+     }
+diff --git a/rust/runtime/src/display/scene/effect_table.rs b/rust/runtime/src/display/scene/effect_table.rs
+index 26557313e..f1c856467 100644
+--- a/rust/runtime/src/display/scene/effect_table.rs
++++ b/rust/runtime/src/display/scene/effect_table.rs
+@@ -27,6 +27,10 @@ impl EffectTable {
+         self.elements.get(element as usize)?.as_ref()
+     }
+ 
++    pub(crate) fn cuts(&self, element: u32) -> bool {
++        self.cuts > 0 && self.get(&element).is_some_and(|effects| cuts(effects))
++    }
++
+     pub(crate) fn is_empty(&self) -> bool {
+         self.active == 0
+     }

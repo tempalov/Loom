@@ -1,0 +1,58 @@
+state shown = true
+on hide() { shown = false }
+ZStack(alignment: .topLeading) {
+    ZStack(alignment: .topLeading) {
+        Rect().background("#3060ff").frame(width: 80, height: 80)
+        if shown {
+            Rect().background("#ff6030").frame(width: 50, height: 50).offset(x: 10, y: 10).transition("|shrink@0.2/0.4/linear")
+        }
+    }.frame(width: 80, height: 80).cornerRadius(20).clip().margin(leading: 15, top: 20)
+    ZStack(alignment: .topLeading) {
+        Rect().background("#3060ff").frame(width: 80, height: 80)
+        if shown {
+            Rect().background("#ff6030").frame(width: 50, height: 50).offset(x: 4, y: 4).transition("|shrink@0.2/0.4/linear")
+        }
+    }.frame(width: 80, height: 80).cornerRadius(20).clip().margin(leading: 140, top: 20)
+    ZStack(alignment: .topLeading) {
+        Rect().background("#3060ff").frame(width: 80, height: 80)
+        if shown {
+            Rect().background("#ff6030").frame(width: 50, height: 50).offset(x: -10, y: -10).transition("|shrink@0.2/0.4/linear")
+        }
+    }.frame(width: 80, height: 80).cornerRadius(20).clip().margin(leading: 265, top: 20)
+    ZStack(alignment: .topLeading) {
+        Rect().background("#3060ff").frame(width: 80, height: 80)
+        if shown {
+            Rect().background("#ff6030").frame(width: 50, height: 50).cornerRadius(12).offset(x: 10, y: 10).transition("|shrink@0.2/0.4/linear")
+        }
+    }.frame(width: 80, height: 80).cornerRadius(20).clip().margin(leading: 15, top: 145)
+    ZStack(alignment: .topLeading) {
+        Rect().background("#3060ff").frame(width: 80, height: 80)
+        if shown {
+            Rect().background("#ff6030").frame(width: 50, height: 50).offset(x: 10, y: 10).transition("|fade/0.4/linear")
+        }
+    }.frame(width: 80, height: 80).cornerRadius(20).clip().margin(leading: 140, top: 145)
+    ZStack(alignment: .topLeading) {
+        Rect().background("#3060ff").frame(width: 80, height: 80)
+        if shown {
+            Rect().background("#ff6030").frame(width: 50, height: 50).offset(x: -10, y: -10).transition("|fade/0.4/linear")
+        }
+    }.frame(width: 80, height: 80).cornerRadius(20).clip().margin(leading: 265, top: 145)
+    ZStack(alignment: .topLeading) {
+        Rect().background("#3060ff").frame(width: 80, height: 80)
+        if shown {
+            Text("Ag").font(size: 40, weight: .bold).color("#ffffff").offset(x: 10, y: 10).transition("|shrink@0.4/0.4/linear")
+        }
+    }.frame(width: 80, height: 80).cornerRadius(20).clip().margin(leading: 15, top: 270)
+    ZStack(alignment: .topLeading) {
+        Rect().background("#3060ff").frame(width: 80, height: 80)
+        if shown {
+            Rect().background("#ff6030").border("#ffffff", 3).frame(width: 50, height: 50).offset(x: 10, y: 10).transition("|shrink@0.2/0.4/linear")
+        }
+    }.frame(width: 80, height: 80).cornerRadius(20).clip().margin(leading: 140, top: 270)
+    ZStack(alignment: .topLeading) {
+        Rect().background("#3060ff").frame(width: 80, height: 80)
+        if shown {
+            Rect().background("#ff6030").frame(width: 50, height: 50).offset(x: 15, y: 15).transition("|shrink@0.2/0.4/linear")
+        }
+    }.frame(width: 80, height: 80).cornerRadius(20).clip().margin(leading: 265, top: 270)
+}.fillWidth().fillHeight().background("#202020")

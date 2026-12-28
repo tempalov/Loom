@@ -1,8 +1,8 @@
-test "views leave inside containers with a shadow or an effect" {
+test "views shrink away under a rounded clip" {
     advance(100)
     handle("hide")
     advance(16)
-    advance(100)
+    advance(84)
     advance(100)
     advance(100)
     advance(300)
