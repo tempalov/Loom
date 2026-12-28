@@ -12,10 +12,10 @@ index a6a54197e..742854c24 100644
              let shown = page(&format!(r#"ZStack {{ {other} if shown {{ {}.transition("|fade/1/linear") }} }}.frame(width: 60, height: 60).{look}"#, red("ff")));
              let path = shown.path(shown.colored(1.)[0]);
 diff --git a/rust/render/exit_groups.rs b/rust/render/exit_groups.rs
-index 0375a7dd6..9ec24ffb2 100644
+index d14bd59b8..d44092684 100644
 --- a/rust/render/exit_groups.rs
 +++ b/rust/render/exit_groups.rs
-@@ -325,7 +325,7 @@ pub(super) fn walk(
+@@ -360,7 +360,7 @@ pub(super) fn walk(
          }
      }
      batch.keeps_wholes = keeps_wholes;
@@ -24,7 +24,7 @@ index 0375a7dd6..9ec24ffb2 100644
          return Ok(());
      }
      let boundary = |cut: usize| cuts.binary_search(&cut).ok().and_then(|at| boundaries.get(at)).ok_or(Error::Group);
-@@ -790,8 +790,8 @@ impl Groups {
+@@ -869,8 +869,8 @@ impl Groups {
                      }))
                  };
                  let placement = |delta: drawing::Affine| {
@@ -35,7 +35,7 @@ index 0375a7dd6..9ec24ffb2 100644
                  };
                  let reaches_corner = geometry.map_or(reaches_corner, |geometry| {
                      if batch.depth == 0 || !is_even { return false; }
-@@ -1057,7 +1057,7 @@ impl Groups {
+@@ -1139,7 +1139,7 @@ impl Groups {
  }
  
  fn placed(from: Affine, pose: Pose, [x, y]: [f64; 2], to: Affine) -> Affine {
@@ -45,23 +45,70 @@ index 0375a7dd6..9ec24ffb2 100644
          a: pose.scale,
          d: pose.scale,
 diff --git a/rust/render/page_tests.rs b/rust/render/page_tests.rs
-index 82e76075a..bc394de1a 100644
+index 36185299a..24b5d8643 100644
 --- a/rust/render/page_tests.rs
 +++ b/rust/render/page_tests.rs
-@@ -2006,6 +2006,42 @@ fn a_view_leaves_inside_a_small_or_turned_container() {
-     near(leave([1., 90.], [1., 90.], [0.5, 0.]), small);
+@@ -3375,3 +3375,87 @@ fn a_border_follows_a_box_offset_between_pixels() {
+ fn an_invisible_fractional_border_stays_flat() {
+     assert_eq!(fractional_box([1., 1.], [82.5, 48.], 1.5, 0., 0., 0.), None);
  }
- 
++
 +#[test]
 +fn a_view_leaves_inside_a_container_that_blends() {
 +    use loom_render::runtime::{PageEvent, SlotId, StateInput};
 +
 +    let hex = concat!(
 +        "4c4f4f4d040008000573686f776e072330303030666607233030666630300e7c666164652f312f6c696e65617207236666303030",
-+        "300a746f704c656164696e6705706c75734c000101020001010100000b110003110005020a0003780b0003280011000411000503",
-+        "0a0003280b000328330005040013000001010f00012601000102110003110005050a0003080b00030800020004020005060a0003",
-+        "280b00032856000507020304110004110005030a0003280b000328330005040013000001060f0001260100010702000502000506",
-+        "0a0003280b00032856000507690003280108020003020005060a0003780b000328030005090a00000700",
++        "300a746f704c656164696e6705706c75734c0001010200010101000015110003110005020a0003c8010b00032800110004110005",
++        "030a0003280b000328330005040013000001010f00012601000102110003110005050a0003080b00030800020004020005060a00",
++        "03280b00032856000507020304110004110005030a0003280b000328330005040013000001060f00012601000107020005020005",
++        "060a0003280b00032856000507690003280108110004110005030a0003280b0003283300050400130000010a0f0001260100010b",
++        "110003110005050a0003080b00030800020006020005060a0003280b0003282e00049a9999999999e93f5600050769000350020c",
++        "0d110004110005030a0003280b0003283300050400130000010f0f00012601000110110003110005050a0003080b000308000200",
++        "07020005060a0003280b0003289200049a9999999999e93f930004333333333333e33f5600050769000378021112020003020005",
++        "060a0003c8010b000328050005090e131400000700",
++    );
++    let bytes: Vec<_> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
++    let _guard = media::tests::exclusive();
++    let mut capture = Capture::open(100., 20., 1.).unwrap();
++    let mut surface = PageSurface { viewport: Size { width: 100., height: 20. }, ..Default::default() };
++    let mut host = NativeHost::default();
++    let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut host).unwrap();
++    let mut native = NativePage::default();
++    let mut shown = |is_shown, now| {
++        surface.now = now;
++        let snapshot = page.step(&[PageEvent::Set(SlotId(0), StateInput::Bool(is_shown))], &[], surface, &mut host).unwrap();
++        let scene = native.proof_scene(&snapshot).unwrap();
++        capture.render(scene.revision(), Input::Runtime(scene.frame())).unwrap();
++        let picture = capture.expose().unwrap();
++        [10, 30, 50, 70, 90].map(|x| picture.get_pixel(x, 10).0).map(|[r, g, b, _]| [r, g, b])
++    };
++    let near = |shown: [[u8; 3]; 5], expected: [[u8; 3]; 5]| {
++        let mut colors = shown.as_flattened().iter().zip(expected.as_flattened());
++        assert!(colors.all(|(a, b)| a.abs_diff(*b) <= 1), "{shown:?} {expected:?}");
++    };
++    let (cyan, blue) = ([0, 255, 255], [0, 0, 255]);
++    let half = [0, 128, 255];
++    shown(true, 1.);
++    near(shown(true, 2.), [cyan, cyan, cyan, cyan, blue]);
++    shown(false, 3.);
++    near(shown(false, 3.5), [half, half, half, half, blue]);
++}
++
++#[test]
++fn a_view_leaves_above_a_cut_out() {
++    use loom_render::runtime::{PageEvent, SlotId, StateInput};
++
++    let hex = concat!(
++        "4c4f4f4d04000a000573686f776e0723303030306666072366666666303007233030666630300e7c666164652f312f6c696e6561",
++        "7207233030303030300e64657374696e6174696f6e4f757407236666303030300a746f704c656164696e67000101020002010100",
++        "02010005000017110003110005020a0003780b00032800110003110005030a0003280b00032800110004110005040a0003280b00",
++        "0328330005050013000001020f00012601000103110004110005060a0003100b0003285600050700110004110005080a0003080b",
++        "0003282c00032000020003020005090a0003280b0003280401040506110003110005030a0003280b00032800110004110005040a",
++        "0003280b000328330005050013000001090f0001260100010a110004110005060a0003100b000328560005070002000402000509",
++        "0a0003280b0003286900032803080b0c110003110005030a0003280b00032800110004110005040a0003280b0003283300050500",
++        "130000010f0f00012601000110110004110005060a0003100b000328560005070013000001120f00012601010113020006020005",
++        "090a0003280b000328130003022a000269000350030e1114020003020005090a0003780b0003280400070d151600000700",
 +    );
 +    let bytes: Vec<_> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
 +    let _guard = media::tests::exclusive();
@@ -76,26 +123,24 @@ index 82e76075a..bc394de1a 100644
 +        let scene = native.proof_scene(&snapshot).unwrap();
 +        capture.render(scene.revision(), Input::Runtime(scene.frame())).unwrap();
 +        let picture = capture.expose().unwrap();
-+        [10, 30, 50].map(|x| picture.get_pixel(x, 10).0).map(|[r, g, b, _]| [r, g, b])
++        [4, 12, 18, 24, 32, 44, 52].map(|x| picture.get_pixel(x, 10).0).map(|[r, g, b, _]| [r, g, b])
 +    };
-+    let near = |shown: [[u8; 3]; 3], expected: [[u8; 3]; 3]| {
++    let near = |shown: [[u8; 3]; 7], expected: [[u8; 3]; 7]| {
 +        let mut colors = shown.as_flattened().iter().zip(expected.as_flattened());
 +        assert!(colors.all(|(a, b)| a.abs_diff(*b) <= 1), "{shown:?} {expected:?}");
 +    };
++    let (blue, green, red) = ([0, 0, 255], [0, 255, 0], [255, 0, 0]);
++    let (hole, half) = ([0, 128, 127], [128, 255, 0]);
 +    shown(true, 1.);
-+    near(shown(true, 2.), [[0, 255, 255], [0, 255, 255], [0, 0, 255]]);
++    near(shown(true, 2.), [blue, green, red, blue, green, green, green]);
 +    shown(false, 3.);
-+    near(shown(false, 3.5), [[0, 128, 255], [0, 128, 255], [0, 0, 255]]);
++    near(shown(false, 3.5), [hole, half, red, hole, half, hole, half]);
 +}
-+
- #[test]
- fn a_view_leaves_inside_a_container_that_leans_back() {
-     use loom_render::runtime::{PageEvent, SlotId, StateInput};
 diff --git a/rust/render/scene_batch.rs b/rust/render/scene_batch.rs
-index eb1082eb7..b155f6e85 100644
+index 569dd31f5..cc5fd1563 100644
 --- a/rust/render/scene_batch.rs
 +++ b/rust/render/scene_batch.rs
-@@ -1048,6 +1048,7 @@ impl Painter<'_> {
+@@ -1049,6 +1049,7 @@ impl Painter<'_> {
          match look.mix {
              None => self.softened(batch, range, canvas, &look),
              Some(Mixing::Mode { index, linear }) => {
@@ -103,7 +148,7 @@ index eb1082eb7..b155f6e85 100644
                  let mixes_fill = |step| match step {
                      Step::Fill { .. } => true,
                      Step::Shade { gradient, .. } => {
-@@ -1059,6 +1060,7 @@ impl Painter<'_> {
+@@ -1060,6 +1061,7 @@ impl Painter<'_> {
                  };
                  if let [command] = self.scene.commands[range.clone()]
                      && mixes_fill(command.step)
@@ -111,7 +156,7 @@ index eb1082eb7..b155f6e85 100644
                      && !look.fades
                      && look.blur == 0.
                      && look.deep.is_none()
-@@ -1083,7 +1085,9 @@ impl Painter<'_> {
+@@ -1084,7 +1086,9 @@ impl Painter<'_> {
                      fades: false,
                      ..look
                  };
@@ -121,7 +166,7 @@ index eb1082eb7..b155f6e85 100644
                  layer::loom_mix_end(index, linear, canvas.alpha as f32);
                  Ok(())
              }
-@@ -1099,7 +1103,9 @@ impl Painter<'_> {
+@@ -1100,7 +1104,9 @@ impl Painter<'_> {
                      } else {
                          solid
                      };
@@ -131,7 +176,7 @@ index eb1082eb7..b155f6e85 100644
                      let kind = if mix == Mixing::SourceOut { 3 } else { 2 };
                      if !host::loom_group_end(kind, 1.) {
                          return Err(Error::Effect);
-@@ -1387,7 +1393,9 @@ impl Painter<'_> {
+@@ -1388,7 +1394,9 @@ impl Painter<'_> {
                  let is_radial = self.layout.is_some_and(|layout| layout.layout.tree.n(command.element).kind == Kind::RadialProgress);
                  let (inner, opacity) = if is_radial { (Canvas { alpha: 1., ..canvas }, canvas.alpha) } else { (canvas, 1.) };
                  if area.width > 0. && area.height > 0. && grouped(batch, area, true).is_some() {
