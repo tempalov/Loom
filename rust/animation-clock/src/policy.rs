@@ -57,10 +57,6 @@ pub fn clamped_requested_fps(max_fps: f64, untrusted: bool) -> f64 {
     fps
 }
 
-pub fn clamped_bench_rate(rate: i64) -> i64 {
-    rate.clamp(1, 240)
-}
-
 pub fn top_rate(cap: f32, screen_rate: f32) -> f32 {
     min_rate(cap, screen_rate)
 }

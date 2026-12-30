@@ -1,6 +1,6 @@
 use loom_animation_clock::{
     Change, Curve, Frames, Easing, FramePacer, Keyframe, LayerState, Output, Property, Timeline, Key, Kind, Preset, RateMode, RatePreference, ScalarTrack, Segment, StrokeKeyframes,
-    Timing, Values, FrameClockRegistry, bezier, clamped_bench_rate, clamped_frame_period, clamped_requested_fps, desired_timer_rate, divisor,
+    Timing, Values, FrameClockRegistry, bezier, clamped_frame_period, clamped_requested_fps, desired_timer_rate, divisor,
     paced_rate, remaining, residual_spring, should_pace, snapping_bezier, top_rate,
 };
 use std::fmt::Write as _;
@@ -413,7 +413,6 @@ fn policy(mut fields: Fields, out: &mut String) -> Result<(), Box<dyn std::error
         }
         "period" => put(out, clamped_frame_period(fields.number()?)),
         "fps" => put(out, clamped_requested_fps(fields.number()?, fields.word()? == "1")),
-        "bench" => write!(out, " {}", clamped_bench_rate(fields.word()?.parse()?)).unwrap(),
         "top" => single(out, top_rate(fields.single()?, fields.single()?)),
         "div" => {
             let (screen, paced) = (fields.single()?, fields.single()?);

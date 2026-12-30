@@ -158,7 +158,6 @@ while let line = readLine() {
         case "fps":
             let fps = fields.number()
             put(LoomFrameClockPolicy.clampedRequestedFps(fps, untrusted: fields.word() == "1"))
-        case "bench": put(LoomFrameClockPolicy.clampedBenchRate(Int(fields.word())!))
         case "top":
             let cap = fields.single()
             put(LoomFrameClockPolicy.topRate(cap: cap, screenRate: fields.single()))

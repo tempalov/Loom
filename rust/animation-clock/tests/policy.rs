@@ -1,5 +1,5 @@
 use loom_animation_clock::{
-    FramePacer, RatePreference, clamped_bench_rate, clamped_frame_period, clamped_requested_fps, desired_timer_rate, divisor, paced_rate,
+    FramePacer, RatePreference, clamped_frame_period, clamped_requested_fps, desired_timer_rate, divisor, paced_rate,
     should_pace, top_rate,
 };
 
@@ -32,10 +32,6 @@ fn the_policy_clamps_periods_and_rates_and_paces_by_the_divisor() {
     assert_eq!(clamped_requested_fps(0.0, true), 30.0);
     assert_eq!(clamped_requested_fps(120.0, true), 30.0);
     assert_eq!(clamped_requested_fps(15.0, true), 15.0);
-
-    assert_eq!(clamped_bench_rate(-10), 1);
-    assert_eq!(clamped_bench_rate(999), 240);
-    assert_eq!(clamped_bench_rate(90), 90);
 
     assert_eq!(top_rate(120.0, 144.0), 120.0);
     assert_eq!(top_rate(120.0, 60.0), 60.0);

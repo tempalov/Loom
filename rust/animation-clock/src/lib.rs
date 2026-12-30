@@ -13,7 +13,7 @@ mod track;
 
 pub use pacer::{FramePacer, Reason};
 pub use policy::{
-    RateMode, RatePreference, clamped_bench_rate, clamped_frame_period, clamped_requested_fps, desired_timer_rate, divisor,
+    RateMode, RatePreference, clamped_frame_period, clamped_requested_fps, desired_timer_rate, divisor,
     paced_rate, should_pace, top_rate,
 };
 pub use registry::{Due, FrameClockRegistry, Subscriber};

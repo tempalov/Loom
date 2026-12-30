@@ -181,7 +181,7 @@ SETTINGS = ["auto", "AUTO", "native", "Max", "max", "60", "30.5", "119.99", "120
 
 
 def case_policy():
-    kind = rng.choice(["pref", "period", "fps", "bench", "top", "div", "paced", "pace", "timer", "mode"])
+    kind = rng.choice(["pref", "period", "fps", "top", "div", "paced", "pace", "timer", "mode"])
     flag = lambda: rng.choice("01")
     def optional():
         value = rng.choice([None, rate(), rate()])
@@ -192,8 +192,6 @@ def case_policy():
         return "policy period " + hexbits(tame(-0.01, 0.2) if rng.random() < 0.8 else number(-1, 1))
     if kind == "fps":
         return f"policy fps {hexbits(tame(-10, 300) if rng.random() < 0.8 else number(-1, 300))} {flag()}"
-    if kind == "bench":
-        return f"policy bench {rng.choice([-5, 0, 1, 2, 60, 239, 240, 241, 10 ** 6, -(10 ** 12), 2 ** 62])}"
     if kind == "top":
         return f"policy top {single(rate())} {single(rate())}"
     if kind == "div":
